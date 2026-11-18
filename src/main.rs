@@ -61,13 +61,18 @@ async fn main() -> anyhow::Result<()> {
         socket_path
     );
 
-    // The node plugin re-shapes its abe disks every minute: the IOPS share
-    // per disk follows how many abe volumes are attached across the cluster
+    // The node plugin applies abe's IOPS ceilings to its disks every
+    // ABE_QOS_INTERVAL seconds (5): abe recomputes them from live load
     // (scripts/abe-shape). Only where ABE_SHAPE=1 (node.yaml), not in the
     // controller.
     if std::env::var("ABE_SHAPE").is_ok_and(|v| v == "1") {
         tokio::spawn(async {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            let secs = std::env::var("ABE_QOS_INTERVAL")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .filter(|v| *v > 0)
+                .unwrap_or(5);
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(secs));
             loop {
                 tick.tick().await;
                 let r = tokio::task::spawn_blocking(|| exec::run("abe-shape", &[])).await;
