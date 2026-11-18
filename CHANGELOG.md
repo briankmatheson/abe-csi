@@ -2,6 +2,18 @@
 
 All notable changes to abe-csi will be documented in this file.
 
+
+## [0.4.0] - 2026-11-18
+
+### Added
+- IOPS ceilings (`scripts/abe-shape`): the node plugin applies abe's
+  per-volume ceilings to its disks every `ABE_QOS_INTERVAL` seconds (5),
+  with cgroup v2 `io.max` on `kubepods.slice` (read and write IOPS, for
+  the virtio disk and its LUKS mapping), and after each mount. abe 0.7.0
+  computes them from live load (each volume guaranteed a share, at most
+  80% of the drive for one and for all); xdebbied relays them as
+  `GET /v1/qos`. Without them a disk is left unlimited.
+
 ## [0.3.5] - 2026-11-13
 
 ### Added

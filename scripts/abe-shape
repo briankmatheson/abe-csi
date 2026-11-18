@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# abe-shape: apply abe's per-volume IOPS ceilings to this node's abe disks.
+#
+# abe arbitrates the drive (abe 0.7.0, src/qos.rs): from every export's live
+# load it gives each volume a ceiling (a guarantee, at most 80% of the drive
+# for one volume and for all of them together). xdebbied passes the report
+# on as GET /v1/qos ({"volumes": {"<id>": {"ceiling_iops": N, ...}}}); this
+# writes each ceiling into cgroup v2 io.max on kubepods.slice, as both the
+# read and the write IOPS limit, for the volume's virtio disk and its LUKS
+# mapping. No ceiling (arbiter off, xdebbied without /qos, volume not seen
+# yet) = unlimited. The node plugin runs this after each mount and every
+# ABE_QOS_INTERVAL seconds (5). Idempotent.
+#
+#   ABE_CGROUP   where io.max is (default /sys/fs/cgroup/kubepods.slice)
+source "$(dirname "$0")/common.sh"
+need_root
+require_cmds curl jq lsblk
+
+CG=${ABE_CGROUP:-/sys/fs/cgroup/kubepods.slice}
+[[ -w "$CG/io.max" ]] || die "$CG/io.max: not writable (cgroup v2 io controller on kubepods.slice?)"
+
+# This node's abe disks: virtio disks whose serial is a volume id prefix.
+declare -A devs_of=()
+for link in /dev/disk/by-id/virtio-*; do
+  [[ -e "$link" ]] || continue
+  serial=${link##*/virtio-}
+  [[ "$serial" =~ ^[0-9a-f]{20}$ ]] || continue
+  d=$(readlink -f "$link")
+  for m in /dev/mapper/abe-"$serial"*; do [[ -e "$m" ]] && d+=" $(readlink -f "$m")"; done
+  devs_of[$serial]=$d
+done
+(( ${#devs_of[@]} )) || exit 0
+
+QOS='{}'
+if XD_TIMEOUT=5 xd GET /qos && xd_ok; then
+  QOS=$XD_BODY
+fi
+
+changed=0
+for serial in "${!devs_of[@]}"; do
+  # ids are 32 hex; the disk serial holds the first 20
+  ceil=$(jq -r --arg s "$serial" '
+    [(.volumes // {}) | to_entries[] | select(.key | startswith($s)) | .value.ceiling_iops // empty] | first // "max"' <<<"$QOS")
+  [[ "$ceil" =~ ^[0-9]+$ || "$ceil" == max ]] || ceil=max
+  for d in ${devs_of[$serial]}; do
+    mm=$(lsblk -dno MAJ:MIN "$d" 2>/dev/null | tr -d ' ') || continue
+    [[ -n "$mm" ]] || continue
+    have=$(grep -E "^$mm " "$CG/io.max" 2>/dev/null | grep -oE 'wiops=[^ ]+' || echo "wiops=max")
+    [[ "$have" == "wiops=$ceil" ]] && continue
+    echo "$mm riops=$ceil wiops=$ceil" > "$CG/io.max"
+    changed=$((changed + 1))
+    log "io.max $mm (${serial}…): $ceil IOPS"
+  done
+done
+exit 0

@@ -37,6 +37,10 @@ spec:
         - name: XDEBBIE_CA
           valueFrom:
             secretKeyRef: {name: abe-csi-xdebbie, key: ca, optional: true}
+        # Apply abe's per-volume IOPS ceilings (abe >= 0.7.0 with
+        # ABE_IOPS_CAPACITY set, via xdebbied's /v1/qos); scripts/abe-shape.
+        - name: ABE_SHAPE
+          value: "1"
         securityContext:
           privileged: true
         volumeMounts:
