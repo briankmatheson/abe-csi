@@ -37,6 +37,12 @@ spec:
         - name: XDEBBIE_CA
           valueFrom:
             secretKeyRef: {name: abe-csi-xdebbie, key: ca, optional: true}
+        # Cap all abe disks together at ~80% of the drive's IOPS
+        # (scripts/abe-shape); ABE_IOPS_CAPACITY overrides the measured one.
+        - name: ABE_SHAPE
+          value: "1"
+        - name: ABE_IOPS_SHARE
+          value: "80"
         securityContext:
           privileged: true
         volumeMounts:

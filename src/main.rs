@@ -61,6 +61,23 @@ async fn main() -> anyhow::Result<()> {
         socket_path
     );
 
+    // The node plugin re-shapes its abe disks every minute: the IOPS share
+    // per disk follows how many abe volumes are attached across the cluster
+    // (scripts/abe-shape). Only where ABE_SHAPE=1 (node.yaml), not in the
+    // controller.
+    if std::env::var("ABE_SHAPE").is_ok_and(|v| v == "1") {
+        tokio::spawn(async {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                let r = tokio::task::spawn_blocking(|| exec::run("abe-shape", &[])).await;
+                if let Ok(Err(e)) = r {
+                    tracing::warn!("abe-shape: {}", e.message());
+                }
+            }
+        });
+    }
+
     Server::builder()
         .add_service(csi::identity_server::IdentityServer::new(
             IdentityService::default(),

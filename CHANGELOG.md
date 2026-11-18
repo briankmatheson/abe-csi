@@ -2,6 +2,20 @@
 
 All notable changes to abe-csi will be documented in this file.
 
+
+## [0.4.0] - 2026-11-18
+
+### Added
+- IOPS shaping (`scripts/abe-shape`): all abe disks together get about
+  `ABE_IOPS_SHARE` percent (default 80, 0 = off) of the backing drive's
+  IOPS, split evenly over every abe volume attached in the cluster, so the
+  drive keeps headroom for what shares it (the VMs' own disks, etcd). The
+  node plugin applies it with cgroup v2 `io.max` on `kubepods.slice`, per
+  virtio disk and LUKS mapping, after each mount and every minute.
+  `ABE_IOPS_CAPACITY` sets the drive's IOPS; without it the highest
+  `write_iops` abe measured on any volume is used (4k, queue depth 1: a
+  conservative floor). `ABE_IOPS_MIN` (default 200) bounds a disk's share.
+
 ## [0.3.5] - 2026-11-13
 
 ### Added

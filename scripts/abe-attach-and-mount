@@ -87,3 +87,6 @@ fi
 
 mount -o "$MOUNT_OPTS" "$SRC" "$TARGET"
 log "mounted $VOL_ID ($SRC) at $TARGET"
+
+# Cap it (and the node's other abe disks) to its share of the drive's IOPS.
+"$(dirname "$0")/abe-shape" || log "abe-shape failed; $VOL_ID is mounted but not IOPS-capped"
