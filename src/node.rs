@@ -125,7 +125,7 @@ impl proto::node_server::Node for NodeService {
     ) -> Result<Response<proto::NodeGetInfoResponse>, Status> {
         Ok(Response::new(proto::NodeGetInfoResponse {
             node_id: self.node_id.clone(),
-            max_volumes_per_node: 0,
+            max_volumes_per_node: max_volumes_per_node(),
             accessible_topology: None,
         }))
     }
@@ -155,5 +155,37 @@ impl proto::node_server::Node for NodeService {
         _r: Request<proto::NodeExpandVolumeRequest>,
     ) -> Result<Response<proto::NodeExpandVolumeResponse>, Status> {
         unimplemented("NodeExpandVolume")
+    }
+}
+
+/// How many abe volumes kubelet may put on this node: the scheduler counts
+/// them and keeps a pod Pending where its volume would not fit, instead of
+/// the hot-plug failing later. xdebbied puts volumes on one virtio-scsi
+/// controller, 255 targets; 250 keeps a margin. `ABE_MAX_VOLUMES_PER_NODE`
+/// overrides it (0 = unlimited, the old behaviour).
+pub fn max_volumes_per_node() -> i64 {
+    std::env::var("ABE_MAX_VOLUMES_PER_NODE")
+        .ok()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .filter(|v| *v >= 0)
+        .unwrap_or(DEFAULT_MAX_VOLUMES_PER_NODE)
+}
+
+pub const DEFAULT_MAX_VOLUMES_PER_NODE: i64 = 250;
+
+#[cfg(test)]
+mod max_volumes_tests {
+    use super::*;
+
+    #[test]
+    fn default_and_override() {
+        // SAFETY: single-threaded test touching only this variable.
+        unsafe { std::env::remove_var("ABE_MAX_VOLUMES_PER_NODE") };
+        assert_eq!(max_volumes_per_node(), DEFAULT_MAX_VOLUMES_PER_NODE);
+        unsafe { std::env::set_var("ABE_MAX_VOLUMES_PER_NODE", "9") };
+        assert_eq!(max_volumes_per_node(), 9);
+        unsafe { std::env::set_var("ABE_MAX_VOLUMES_PER_NODE", "nonsense") };
+        assert_eq!(max_volumes_per_node(), DEFAULT_MAX_VOLUMES_PER_NODE);
+        unsafe { std::env::remove_var("ABE_MAX_VOLUMES_PER_NODE") };
     }
 }

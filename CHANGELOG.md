@@ -3,6 +3,18 @@
 All notable changes to abe-csi will be documented in this file.
 
 
+## [0.5.0] - 2026-11-18
+
+### Changed
+- Volumes on virtio-scsi: the node plugin finds a volume at
+  `/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_<id>` (xdebbied's virtio-scsi
+  hot-plug, up to 255 per VM) or, as before, `virtio-<first 20>`.
+  `abe-shape` shapes both.
+- `NodeGetInfo` reports `max_volumes_per_node` = 250
+  (`ABE_MAX_VOLUMES_PER_NODE` overrides; 0 = unlimited), so the scheduler
+  keeps a pod Pending where its volume would not fit instead of the attach
+  failing once the pod is on the node.
+
 ## [0.4.0] - 2026-11-18
 
 ### Added

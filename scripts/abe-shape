@@ -19,12 +19,15 @@ require_cmds curl jq lsblk
 CG=${ABE_CGROUP:-/sys/fs/cgroup/kubepods.slice}
 [[ -w "$CG/io.max" ]] || die "$CG/io.max: not writable (cgroup v2 io controller on kubepods.slice?)"
 
-# This node's abe disks: virtio disks whose serial is a volume id prefix.
+# This node's abe disks: virtio-blk disks whose serial is a volume id prefix
+# (20 chars) and SCSI disks whose serial is the whole id (32).
 declare -A devs_of=()
-for link in /dev/disk/by-id/virtio-*; do
+for link in /dev/disk/by-id/virtio-* /dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_*; do
   [[ -e "$link" ]] || continue
   serial=${link##*/virtio-}
-  [[ "$serial" =~ ^[0-9a-f]{20}$ ]] || continue
+  serial=${serial##*/scsi-0QEMU_QEMU_HARDDISK_}
+  [[ "$serial" =~ ^[0-9a-f]{20}([0-9a-f]{12})?$ ]] || continue
+  [[ "$link" == *-part* ]] && continue
   d=$(readlink -f "$link")
   for m in /dev/mapper/abe-"$serial"*; do [[ -e "$m" ]] && d+=" $(readlink -f "$m")"; done
   devs_of[$serial]=$d
@@ -38,7 +41,7 @@ fi
 
 changed=0
 for serial in "${!devs_of[@]}"; do
-  # ids are 32 hex; the disk serial holds the first 20
+  # ids are 32 hex; a virtio-blk serial holds the first 20, a SCSI one all
   ceil=$(jq -r --arg s "$serial" '
     [(.volumes // {}) | to_entries[] | select(.key | startswith($s)) | .value.ceiling_iops // empty] | first // "max"' <<<"$QOS")
   [[ "$ceil" =~ ^[0-9]+$ || "$ceil" == max ]] || ceil=max
