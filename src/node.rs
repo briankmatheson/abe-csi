@@ -164,9 +164,12 @@ impl proto::node_server::Node for NodeService {
 /// controller, 255 targets; 250 keeps a margin. `ABE_MAX_VOLUMES_PER_NODE`
 /// overrides it (0 = unlimited, the old behaviour).
 pub fn max_volumes_per_node() -> i64 {
-    std::env::var("ABE_MAX_VOLUMES_PER_NODE")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok())
+    parse_max_volumes(std::env::var("ABE_MAX_VOLUMES_PER_NODE").ok().as_deref())
+}
+
+/// `ABE_MAX_VOLUMES_PER_NODE` as given (unset or not a count: the default).
+fn parse_max_volumes(v: Option<&str>) -> i64 {
+    v.and_then(|v| v.trim().parse::<i64>().ok())
         .filter(|v| *v >= 0)
         .unwrap_or(DEFAULT_MAX_VOLUMES_PER_NODE)
 }
@@ -179,13 +182,13 @@ mod max_volumes_tests {
 
     #[test]
     fn default_and_override() {
-        // SAFETY: single-threaded test touching only this variable.
-        unsafe { std::env::remove_var("ABE_MAX_VOLUMES_PER_NODE") };
-        assert_eq!(max_volumes_per_node(), DEFAULT_MAX_VOLUMES_PER_NODE);
-        unsafe { std::env::set_var("ABE_MAX_VOLUMES_PER_NODE", "9") };
-        assert_eq!(max_volumes_per_node(), 9);
-        unsafe { std::env::set_var("ABE_MAX_VOLUMES_PER_NODE", "nonsense") };
-        assert_eq!(max_volumes_per_node(), DEFAULT_MAX_VOLUMES_PER_NODE);
-        unsafe { std::env::remove_var("ABE_MAX_VOLUMES_PER_NODE") };
+        assert_eq!(parse_max_volumes(None), DEFAULT_MAX_VOLUMES_PER_NODE);
+        assert_eq!(parse_max_volumes(Some("9")), 9);
+        assert_eq!(parse_max_volumes(Some(" 0 ")), 0);
+        assert_eq!(
+            parse_max_volumes(Some("nonsense")),
+            DEFAULT_MAX_VOLUMES_PER_NODE
+        );
+        assert_eq!(parse_max_volumes(Some("-3")), DEFAULT_MAX_VOLUMES_PER_NODE);
     }
 }
