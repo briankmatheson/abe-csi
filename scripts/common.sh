@@ -96,16 +96,31 @@ vm_uuid() {
   echo "$u"
 }
 
-# Where the guest sees a hot-plugged volume: libvirt sets the virtio serial
-# to the volume id, which virtio-blk truncates to 20 bytes.
-guest_dev() { echo "/dev/disk/by-id/virtio-${1:0:20}"; }
+# Where the guest sees a hot-plugged volume. xdebbied (>= the virtio-scsi
+# change) puts it on the VM's virtio-scsi controller with the whole volume id
+# as its serial; a VM with no slot left for that controller, and volumes
+# attached before, get virtio-blk, whose serial is the first 20 bytes.
+guest_devs() {
+  echo "/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_$1"
+  echo "/dev/disk/by-id/virtio-${1:0:20}"
+}
 
-# Wait for the virtio disk (udev link) to show up.
+# The one that exists, else the virtio-blk name (for messages and cleanup).
+guest_dev() {
+  local d
+  for d in $(guest_devs "$1"); do
+    [[ -e "$d" ]] && { echo "$d"; return 0; }
+  done
+  echo "/dev/disk/by-id/virtio-${1:0:20}"
+}
+
+# Wait for the disk's udev link (either bus) to show up.
 wait_device() {
-  local id="$1" tries=${2:-30} dev
-  dev=$(guest_dev "$id")
+  local id="$1" tries=${2:-30} d
   for ((n=0; n<tries; n++)); do
-    [[ -b "$dev" ]] && { echo "$dev"; return 0; }
+    for d in $(guest_devs "$id"); do
+      [[ -b "$d" ]] && { echo "$d"; return 0; }
+    done
     sleep 0.5
   done
   return 1
