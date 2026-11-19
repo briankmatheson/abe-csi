@@ -87,6 +87,26 @@ impl Client {
         }
     }
 
+    /// Merge-patch a PV with any body (a null annotation removes it).
+    pub async fn merge_patch_pv(&self, name: &str, body: &Value) -> Result<()> {
+        let resp = self
+            .http
+            .patch(self.pv_url(name))
+            .bearer_auth(&self.token)
+            .header("Content-Type", "application/merge-patch+json")
+            .json(body)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(anyhow!(
+                "PATCH pv/{name}: {status} {}",
+                resp.text().await.unwrap_or_default()
+            ));
+        }
+        Ok(())
+    }
+
     /// Merge-patch annotations onto a PV (adds/overwrites only the given keys).
     pub async fn annotate_pv(
         &self,

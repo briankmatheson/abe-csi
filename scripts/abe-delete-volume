@@ -2,8 +2,11 @@
 # abe-delete-volume <volume_id>
 #
 # DELETE /v1/volumes/<id>: xdebbied unexports and removes it on ABE. Gone
-# already is fine; still attached (409) is an error so the provisioner
-# retries after the node has let go.
+# already is fine. Still attached (409): Kubernetes deletes a volume only
+# once its claim is gone, so nothing can be using it any more -- a pod that
+# left before its disk was unplugged, say. It is detached first (which also
+# drops the hub's NVMe connection), then deleted; if the detach has not
+# finished within DELETE_DETACH_WAIT seconds the provisioner retries.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 need_root
@@ -12,8 +15,25 @@ require_cmds curl jq
 [[ $# -ge 1 ]] || { echo "usage: $0 <volume_id>" >&2; exit 2; }
 VOL_ID="$1"
 
+attached() {   # is xdebbied still plugging it into (or keeping it in) a VM?
+  xd GET "/volumes" || return 0
+  echo "$XD_BODY" | jq -e --arg id "$VOL_ID" \
+    '.[] | select(.id == $id) | (.attached != null) or (.attach_to != null)' >/dev/null
+}
+
 xd DELETE "/volumes/$VOL_ID" || die "xdebbied unreachable at $XDEBBIE_URL"
 RESP=$XD_BODY
+if [[ "$XD_CODE" == 409 ]] && attached; then
+  log "$VOL_ID is still attached though its claim is gone: detaching it first"
+  xd POST "/volumes/$VOL_ID/detach" || die "xdebbied unreachable at $XDEBBIE_URL"
+  xd_ok || die "xdebbied detach $VOL_ID: $(xd_err "$XD_BODY")"
+  deadline=$((SECONDS + ${DELETE_DETACH_WAIT:-60}))
+  while attached && (( SECONDS < deadline )); do sleep 2; done
+  attached && die "$VOL_ID still attached after ${DELETE_DETACH_WAIT:-60}s; the provisioner will retry"
+  log "detached $VOL_ID"
+  xd DELETE "/volumes/$VOL_ID" || die "xdebbied unreachable at $XDEBBIE_URL"
+  RESP=$XD_BODY
+fi
 case "$XD_CODE" in
   2*|404) log "deleted $VOL_ID" ;;
   *)      die "xdebbied DELETE /volumes/$VOL_ID: $(xd_err "$RESP")" ;;
