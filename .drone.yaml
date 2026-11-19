@@ -1,52 +1,55 @@
+---
+# abe-csi image: built with kaniko on the kubernetes runner and pushed to the
+# mesh registry, like aviary-frontend. Every push to main: :latest and
+# :<commit>. A v* tag: also :<version> (v0.5.0 -> :0.5.0), which is what the
+# DaemonSet and the controller run. (The previous pipeline was a docker-runner
+# template that never ran here; 0.3.5 was pushed by hand.)
 kind: pipeline
-type: docker
-name: build-and-publish
-
-steps:
-  - name: build-binary
-    image: rust:1.87-slim
-    environment:
-      CARGO_TERM_COLOR: always
-    commands:
-      - apt-get update && apt-get install -y pkg-config libssl-dev protobuf-compiler curl jq
-      - tests/lint-links.sh
-      - cargo build --release
-      - mkdir -p dist
-      - cp target/release/abe dist/
-
-  - name: build-image
-    image: plugins/docker
-    settings:
-      repo: harbor.local/abe/abe 
-      dockerfile: Dockerfile
-      tags:
-        - latest
-        - ${DRONE_COMMIT_SHA:0:7}
-      username:
-        from_secret: docker_username
-      password:
-        from_secret: docker_password
-
-  - name: publish-artifacts
-    image: alpine:3
-    when:
-      event:
-        - tag
-    commands:
-      - apk add --no-cache curl tar gzip
-      - tar czf abe--${DRONE_TAG}.tar.gz dist/
-      - curl -u "$GITHUB_USER:$GITHUB_TOKEN" \
-        -T abe-csi-rs-${DRONE_TAG}.tar.gz \
-        https://uploads.github.com/repos/${DRONE_REPO}/releases/${DRONE_TAG}/assets?name=abe-DRONE_TAG}.tar.gz
+type: kubernetes
+name: abe-csi
 
 trigger:
-  event:
-    - push
-    - tag
-  branch:
-    - main
-    - master
+  event: [push, tag, custom]
+  ref:
+    - refs/heads/main
+    - refs/tags/v*
 
-volumes:
-  - name: cargo-cache
-    temp: {}
+clone:
+  skip_verify: true
+
+steps:
+  - name: image
+    image: harness/kaniko
+    resources:
+      limits:
+        memory: 2048MiB
+    settings:
+      registry: registry.mesh.bmath.nyc
+      repo: registry.mesh.bmath.nyc/abe-csi
+      tags:
+        - latest
+        - "${DRONE_COMMIT_SHA:0:8}"
+      username: mesh
+      password:
+        from_secret: mesh_registry_password
+      skip_tls_verify: true
+    when:
+      event: [push, custom]
+
+  - name: release-image
+    image: harness/kaniko
+    resources:
+      limits:
+        memory: 2048MiB
+    settings:
+      registry: registry.mesh.bmath.nyc
+      repo: registry.mesh.bmath.nyc/abe-csi
+      tags:
+        - "${DRONE_TAG##v}"
+        - "${DRONE_COMMIT_SHA:0:8}"
+      username: mesh
+      password:
+        from_secret: mesh_registry_password
+      skip_tls_verify: true
+    when:
+      event: [tag]
