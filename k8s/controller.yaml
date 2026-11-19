@@ -35,6 +35,10 @@ spec:
         - name: XDEBBIE_CA
           valueFrom:
             secretKeyRef: {name: abe-csi-xdebbie, key: ca, optional: true}
+        # Detach what is left on the VMs of cordoned, fully drained nodes
+        # (src/drained.rs). The controller only: never on the node plugins.
+        - name: ABE_DRAINED_CLEANUP
+          value: "1"
         volumeMounts:
         - name: socket-dir
           mountPath: /csi
