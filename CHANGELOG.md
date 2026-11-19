@@ -3,6 +3,14 @@
 All notable changes to abe-csi will be documented in this file.
 
 
+## [0.5.1] - 2026-11-19
+
+### Fixed
+- `abe-attach-and-mount` waited for the virtio-blk name only: it picked the
+  device path before asking for the attach, when neither link existed yet,
+  so a volume hot-plugged on virtio-scsi was never found ("did not appear
+  within 90s"). The path is now looked up again while waiting.
+
 ## [0.5.0] - 2026-11-18
 
 ### Changed

@@ -47,8 +47,11 @@ if [[ ! -b "$DEV" ]]; then
   log "asked xdebbied to attach $VOL_ID to this vm ($ME)"
   deadline=$((SECONDS + ATTACH_TIMEOUT)); msg=""
   while [[ ! -b "$DEV" ]]; do
-    (( SECONDS < deadline )) || die "$DEV did not appear within ${ATTACH_TIMEOUT}s${msg:+ (xdebbied: $msg)}"
+    (( SECONDS < deadline )) || die "neither $(guest_devs "$VOL_ID" | xargs | sed 's/ / nor /') appeared within ${ATTACH_TIMEOUT}s${msg:+ (xdebbied: $msg)}"
     sleep 2
+    # Which bus it arrives on (virtio-scsi or virtio-blk) is only known once
+    # it is there: look again each time.
+    DEV=$(guest_dev "$VOL_ID")
     if XD_TIMEOUT=10 xd GET "/volumes/$VOL_ID" && xd_ok; then
       RESP=$XD_BODY
       msg=$(echo "$RESP" | jq -r '.message // empty')
