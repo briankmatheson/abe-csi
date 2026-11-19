@@ -12,6 +12,7 @@ mod csi {
     tonic::include_proto!("csi.v1");
 }
 mod controller;
+mod drained;
 mod exec;
 mod identity;
 mod k8s;
@@ -81,6 +82,13 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
         });
+    }
+
+    // The controller detaches what is left on the VMs of cordoned, drained
+    // nodes (drained.rs). Only where ABE_DRAINED_CLEANUP=1: the controller's
+    // Deployment, not the node plugins.
+    if std::env::var("ABE_DRAINED_CLEANUP").is_ok_and(|v| v == "1") {
+        tokio::spawn(drained::run());
     }
 
     Server::builder()

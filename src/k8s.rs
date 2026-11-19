@@ -1,4 +1,5 @@
-//! Just enough of the Kubernetes API to annotate a PersistentVolume.
+//! Just enough of the Kubernetes API to annotate a PersistentVolume, and to
+//! list nodes and pods for the drained-node cleanup (drained.rs).
 //!
 //! The controller runs in-cluster with the provisioner's ServiceAccount,
 //! which already has `get`/`patch` on persistentvolumes. We talk to the API
@@ -44,6 +45,24 @@ impl Client {
             token,
             http,
         })
+    }
+
+    /// GET an API path (e.g. "/api/v1/nodes") as JSON.
+    pub async fn get_json(&self, path: &str) -> Result<Value> {
+        let resp = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(anyhow!(
+                "GET {path}: {status} {}",
+                resp.text().await.unwrap_or_default()
+            ));
+        }
+        Ok(resp.json().await?)
     }
 
     fn pv_url(&self, name: &str) -> String {
