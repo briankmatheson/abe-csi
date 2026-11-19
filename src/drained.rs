@@ -98,6 +98,95 @@ pub fn volumes_on(volumes: &Value, vm: &str) -> Vec<String> {
         .collect()
 }
 
+/// The annotation that asks the controller to detach a PV's volume from
+/// whatever VM it is on (the aviary page's red disk icons set it), and the
+/// one the controller answers in.
+pub const DETACH_REQUEST: &str = "abe.csi/detach";
+pub const DETACH_RESULT: &str = "abe.csi/detach-result";
+
+/// What to do about one PV's detach request. Pure, for tests: `volumes` is
+/// xdebbied's GET /v1/volumes, `nodes` and `pods` the API's lists.
+#[derive(Debug, PartialEq)]
+pub enum Verdict {
+    /// Nothing holds it: say so and drop the request.
+    NotAttached,
+    /// A pod on the VM's node still uses its claim: refuse, and say which.
+    InUse(String),
+    /// Detach the volume `id` from the VM of `node`.
+    Detach { id: String, node: String },
+}
+
+pub fn detach_verdict(pv: &Value, volumes: &Value, nodes: &Value, pods: &Value) -> Verdict {
+    let Some(id) = k8s::volume_handle(pv) else {
+        return Verdict::NotAttached;
+    };
+    let vol = volumes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|v| v["id"].as_str() == Some(id));
+    let vm = vol.and_then(|v| {
+        v.pointer("/attached/vm")
+            .and_then(Value::as_str)
+            .or_else(|| v["attach_to"].as_str())
+            .map(str::to_lowercase)
+    });
+    let Some(vm) = vm else {
+        return Verdict::NotAttached;
+    };
+    let node = nodes["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|n| {
+            n.pointer("/spec/providerID")
+                .and_then(Value::as_str)
+                .and_then(|p| p.strip_prefix("xdebbie://"))
+                .map(str::to_lowercase)
+                .as_deref()
+                == Some(vm.as_str())
+        })
+        .and_then(|n| n.pointer("/metadata/name").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string();
+    // Its claim, if it still has one: a live pod with it, on that node, keeps it.
+    let claim = (
+        pv.pointer("/spec/claimRef/namespace")
+            .and_then(Value::as_str),
+        pv.pointer("/spec/claimRef/name").and_then(Value::as_str),
+    );
+    if let (Some(ns), Some(name)) = claim {
+        for p in pods["items"].as_array().into_iter().flatten() {
+            let here = p.pointer("/spec/nodeName").and_then(Value::as_str) == Some(node.as_str());
+            let live = !matches!(
+                p.pointer("/status/phase").and_then(Value::as_str),
+                Some("Succeeded") | Some("Failed")
+            );
+            let uses = p.pointer("/metadata/namespace").and_then(Value::as_str) == Some(ns)
+                && p.pointer("/spec/volumes")
+                    .and_then(Value::as_array)
+                    .is_some_and(|v| {
+                        v.iter().any(|v| {
+                            v.pointer("/persistentVolumeClaim/claimName")
+                                .and_then(Value::as_str)
+                                == Some(name)
+                        })
+                    });
+            if here && live && uses {
+                let pn = p
+                    .pointer("/metadata/name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("?");
+                return Verdict::InUse(format!("{ns}/{pn}"));
+            }
+        }
+    }
+    Verdict::Detach {
+        id: id.to_string(),
+        node,
+    }
+}
+
 /// xdebbied's API, as the controller's scripts reach it (XDEBBIE_URL,
 /// XDEBBIE_TOKEN, XDEBBIE_CA: a PEM or the path of one).
 struct Xdebbied {
@@ -163,6 +252,79 @@ impl Xdebbied {
     }
 }
 
+/// Answer the PVs that carry a detach request: detach their volume unless a
+/// pod on its VM's node still uses it, and say what was done.
+async fn requests(kube: &k8s::Client, xd: &Xdebbied, nodes: &Value, pods: &Value) {
+    let pvs = match kube.get_json("/api/v1/persistentvolumes").await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("detach requests: listing PVs: {e:#}");
+            return;
+        }
+    };
+    let asked: Vec<&Value> = pvs["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|pv| {
+            pv.pointer("/spec/csi/driver").and_then(Value::as_str)
+                == Some(crate::identity::DRIVER_NAME)
+                && pv
+                    .pointer("/metadata/annotations")
+                    .and_then(Value::as_object)
+                    .is_some_and(|a| a.contains_key(DETACH_REQUEST))
+        })
+        .collect();
+    if asked.is_empty() {
+        return;
+    }
+    let volumes = match xd.volumes().await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::warn!("detach requests: {e:#}");
+            return;
+        }
+    };
+    for pv in asked {
+        let name = pv
+            .pointer("/metadata/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let by = pv
+            .pointer(&format!(
+                "/metadata/annotations/{}",
+                DETACH_REQUEST.replace('/', "~1")
+            ))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let result = match detach_verdict(pv, &volumes, nodes, pods) {
+            Verdict::NotAttached => "not attached: nothing to do".to_string(),
+            Verdict::InUse(pod) => format!("refused: {pod} uses it"),
+            Verdict::Detach { id, node } => match xd.detach(&id).await {
+                Ok(()) => {
+                    tracing::info!("detach request ({by}): detached {id} ({name}) from {node}");
+                    format!("detached from {node}")
+                }
+                Err(e) => {
+                    tracing::warn!("detach request ({by}): {name}: {e:#}");
+                    continue; // asked again next tick
+                }
+            },
+        };
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let body = serde_json::json!({ "metadata": { "annotations": {
+            DETACH_REQUEST: Value::Null,
+            DETACH_RESULT: format!("{result} (asked by {by}; at {at})"),
+        }}});
+        if let Err(e) = kube.merge_patch_pv(name, &body).await {
+            tracing::warn!("detach requests: answering on {name}: {e:#}");
+        }
+    }
+}
+
 fn secs(var: &str, default: u64) -> Duration {
     Duration::from_secs(
         std::env::var(var)
@@ -204,6 +366,7 @@ pub async fn run() {
                 continue;
             }
         };
+        requests(&kube, &xd, &nodes, &pods).await;
         let now = drained_nodes(&nodes, &pods);
         since.retain(|n, _| now.iter().any(|(m, _)| m == n));
         let ripe: Vec<_> = now
@@ -297,6 +460,59 @@ mod tests {
         let other = json!({"items": [{"metadata": {"name": "x"},
                                       "spec": {"unschedulable": true, "providerID": "aws:///i-1"}}]});
         assert!(drained_nodes(&other, &json!({"items": []})).is_empty());
+    }
+
+    fn pv(handle: &str, claim: Option<(&str, &str)>) -> Value {
+        let mut v = json!({"metadata": {"name": "pv-x", "annotations": {DETACH_REQUEST: "bmath"}},
+                           "spec": {"csi": {"driver": "abe.csi", "volumeHandle": handle}}});
+        if let Some((ns, n)) = claim {
+            v["spec"]["claimRef"] = json!({"namespace": ns, "name": n});
+        }
+        v
+    }
+
+    #[test]
+    fn a_detach_request_detaches_only_what_no_pod_there_uses() {
+        let nodes = json!({"items": [node("w1", false, VM, false)]});
+        let vols = json!([{"id": "v1", "attached": {"vm": VM, "host": "h", "target": "sdb"}}, {"id": "free"}]);
+        let using = json!({"items": [{"metadata": {"name": "db-0", "namespace": "app"},
+            "spec": {"nodeName": "w1", "volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": "data"}}]},
+            "status": {"phase": "Running"}}]});
+        let none = json!({"items": []});
+        assert_eq!(
+            detach_verdict(&pv("v1", Some(("app", "data"))), &vols, &nodes, &using),
+            Verdict::InUse("app/db-0".into())
+        );
+        assert_eq!(
+            detach_verdict(&pv("v1", Some(("app", "data"))), &vols, &nodes, &none),
+            Verdict::Detach {
+                id: "v1".into(),
+                node: "w1".into()
+            }
+        );
+        assert_eq!(
+            detach_verdict(&pv("v1", None), &vols, &nodes, &using),
+            Verdict::Detach {
+                id: "v1".into(),
+                node: "w1".into()
+            }
+        );
+        assert_eq!(
+            detach_verdict(&pv("free", None), &vols, &nodes, &none),
+            Verdict::NotAttached
+        );
+        assert_eq!(
+            detach_verdict(&pv("gone", None), &vols, &nodes, &none),
+            Verdict::NotAttached
+        );
+        let pending = json!([{"id": "v1", "attach_to": VM}]);
+        assert_eq!(
+            detach_verdict(&pv("v1", None), &pending, &nodes, &none),
+            Verdict::Detach {
+                id: "v1".into(),
+                node: "w1".into()
+            }
+        );
     }
 
     #[test]
