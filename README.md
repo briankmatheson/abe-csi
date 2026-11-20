@@ -128,3 +128,8 @@ hypervisor shows what the cluster has made and where it is plugged in.
 - Volumes attach on the VM's own hypervisor only (xdebbied runs `nvme` and
   `virsh` locally); the node pod must see the VM's `/dev` and
   `/sys/class/dmi/id`.
+
+## License
+
+abe-csi is free software: GNU General Public License, version 3 or (at your
+option) any later version. See [LICENSE](LICENSE).
