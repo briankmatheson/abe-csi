@@ -3,6 +3,14 @@
 All notable changes to abe-csi will be documented in this file.
 
 
+## [0.5.5] - 2026-11-22
+
+### Added
+- A write-test reserve: a new volume's ext4 is made `TEST_RESERVE` bytes
+  (default 64 MiB) short of the device, leaving that tail free for
+  aviary's telemetry audit to write to (never inside the filesystem).
+  Volumes under 8x the reserve get none; `TEST_RESERVE=0` turns it off.
+
 ## [0.5.1] - 2026-11-19
 
 ### Fixed
