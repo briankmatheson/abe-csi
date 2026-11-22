@@ -114,8 +114,15 @@ impl proto::node_server::Node for NodeService {
         _request: Request<proto::NodeGetCapabilitiesRequest>,
     ) -> Result<Response<proto::NodeGetCapabilitiesResponse>, Status> {
         // No STAGE_UNSTAGE: kubelet goes straight to NodePublishVolume.
+        // GET_VOLUME_STATS: kubelet asks how full each volume is.
         Ok(Response::new(proto::NodeGetCapabilitiesResponse {
-            capabilities: vec![],
+            capabilities: vec![proto::NodeServiceCapability {
+                r#type: Some(proto::node_service_capability::Type::Rpc(
+                    proto::node_service_capability::Rpc {
+                        r#type: proto::node_service_capability::rpc::Type::GetVolumeStats as i32,
+                    },
+                )),
+            }],
         }))
     }
 
@@ -144,11 +151,25 @@ impl proto::node_server::Node for NodeService {
     ) -> Result<Response<proto::NodeUnstageVolumeResponse>, Status> {
         unimplemented("NodeUnstageVolume")
     }
+    /// How full a volume is, bytes and inodes, from statvfs on where it is
+    /// mounted for the pod. kubelet asks every minute or so and publishes it
+    /// as kubelet_volume_stats_* (used, capacity, available, inodes) by
+    /// namespace and claim: what the landing page fills its disk icons with.
     async fn node_get_volume_stats(
         &self,
-        _r: Request<proto::NodeGetVolumeStatsRequest>,
+        request: Request<proto::NodeGetVolumeStatsRequest>,
     ) -> Result<Response<proto::NodeGetVolumeStatsResponse>, Status> {
-        unimplemented("NodeGetVolumeStats")
+        let r = request.into_inner();
+        if r.volume_id.is_empty() || r.volume_path.is_empty() {
+            return Err(Status::invalid_argument(
+                "volume_id and volume_path are required",
+            ));
+        }
+        let usage = volume_usage(&r.volume_path)?;
+        Ok(Response::new(proto::NodeGetVolumeStatsResponse {
+            usage,
+            volume_condition: None,
+        }))
     }
     async fn node_expand_volume(
         &self,
@@ -190,5 +211,56 @@ mod max_volumes_tests {
             DEFAULT_MAX_VOLUMES_PER_NODE
         );
         assert_eq!(parse_max_volumes(Some("-3")), DEFAULT_MAX_VOLUMES_PER_NODE);
+    }
+}
+
+/// statvfs on a mounted volume: [bytes, inodes] as CSI VolumeUsage. A path
+/// that is not there is NOT_FOUND (the spec's answer for a volume that is
+/// gone), anything else INTERNAL.
+fn volume_usage(path: &str) -> Result<Vec<proto::VolumeUsage>, Status> {
+    let st = nix::sys::statvfs::statvfs(path).map_err(|e| match e {
+        nix::errno::Errno::ENOENT => Status::not_found(format!("{path}: not there")),
+        e => Status::internal(format!("statvfs {path}: {e}")),
+    })?;
+    let unit = st.fragment_size() as i64;
+    let total = st.blocks() as i64 * unit;
+    let free = st.blocks_free() as i64 * unit;
+    let avail = st.blocks_available() as i64 * unit;
+    let files = st.files() as i64;
+    let files_free = st.files_free() as i64;
+    Ok(vec![
+        proto::VolumeUsage {
+            available: avail,
+            total,
+            used: total - free,
+            unit: proto::volume_usage::Unit::Bytes as i32,
+        },
+        proto::VolumeUsage {
+            available: st.files_available() as i64,
+            total: files,
+            used: files - files_free,
+            unit: proto::volume_usage::Unit::Inodes as i32,
+        },
+    ])
+}
+
+#[cfg(test)]
+mod volume_stats_tests {
+    use super::*;
+
+    #[test]
+    fn usage_of_a_real_directory() {
+        let u = volume_usage("/").expect("statvfs /");
+        assert_eq!(u.len(), 2);
+        let bytes = &u[0];
+        assert_eq!(bytes.unit, proto::volume_usage::Unit::Bytes as i32);
+        assert!(bytes.total > 0 && bytes.used >= 0 && bytes.used <= bytes.total);
+        assert!(bytes.available <= bytes.total);
+    }
+
+    #[test]
+    fn a_missing_path_is_not_found() {
+        let e = volume_usage("/no/such/abe/volume").unwrap_err();
+        assert_eq!(e.code(), tonic::Code::NotFound);
     }
 }

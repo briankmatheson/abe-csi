@@ -1,6 +1,6 @@
 [package]
 name = "abe-csi-rs"
-version = "0.5.3"
+version = "0.5.4"
 license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.88"
@@ -17,6 +17,7 @@ serde = { version = "1.0", features = ["derive"] }
 tokio-stream = "0.1.17"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 serde_json = "1"
+nix = { version = "0.29", default-features = false, features = ["fs"] }
 
 [build-dependencies]
 tonic-build = "0.12"
