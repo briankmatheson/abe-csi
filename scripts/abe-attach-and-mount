@@ -7,6 +7,11 @@
 #
 #   FS_TYPE=ext4        filesystem to create on first use (default ext4)
 #   MOUNT_OPTS=a,b      mount -o options
+#   TEST_RESERVE=N      bytes left free after the filesystem's end when it is
+#                       made (default 64 MiB; 0 for none): a write-test reserve
+#                       for aviary's telemetry audit, which writes there (never
+#                       inside the filesystem) to load the disk's counters.
+#                       Volumes under 8x the reserve get none.
 #
 # LUKS passphrase: when ABE_LUKS_KEY_STDIN=1 the passphrase is read from
 # stdin (the CSI driver pipes the node-publish secret in). It is never
@@ -15,13 +20,14 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 need_root
-require_cmds curl jq cryptsetup blkid mount findmnt mkfs.ext4
+require_cmds curl jq cryptsetup blkid blockdev mount findmnt mkfs.ext4
 
 [[ $# -ge 2 ]] || { echo "usage: $0 <volume_id> <target_path> [KEY=VALUE...]" >&2; exit 2; }
 VOL_ID="$1"; TARGET="$2"; shift 2
 parse_kv "$@"
 FS_TYPE=${ABE_PARAM_FS_TYPE:-ext4}
 MOUNT_OPTS=${ABE_PARAM_MOUNT_OPTS:-defaults}
+TEST_RESERVE=${ABE_PARAM_TEST_RESERVE:-67108864}
 # Two reconcile ticks plus a host-side nvme connect is normal; a VM that is
 # still provisioning can take longer and kubelet retries anyway.
 ATTACH_TIMEOUT=${ABE_ATTACH_TIMEOUT:-90}
@@ -84,8 +90,17 @@ fi
 
 # --- filesystem -----------------------------------------------------------
 if [[ -z "$(blkid -p -o value -s TYPE "$SRC" 2>/dev/null)" ]]; then
-  log "mkfs.$FS_TYPE $SRC"
-  "mkfs.$FS_TYPE" -q "$SRC"
+  # ext4 is made 4 KiB-block exact, TEST_RESERVE short of the device: that
+  # tail is the write-test reserve (see TEST_RESERVE above)
+  size=$(blockdev --getsize64 "$SRC")
+  if [[ "$FS_TYPE" == ext4 && "$TEST_RESERVE" -gt 0 && "$size" -ge $(( TEST_RESERVE * 8 )) ]]; then
+    blocks=$(( (size - TEST_RESERVE) / 4096 ))
+    log "mkfs.ext4 $SRC: $blocks blocks of 4 KiB, $(( size - blocks * 4096 )) bytes left as the write-test reserve"
+    mkfs.ext4 -q -b 4096 "$SRC" "$blocks"
+  else
+    log "mkfs.$FS_TYPE $SRC"
+    "mkfs.$FS_TYPE" -q "$SRC"
+  fi
 fi
 
 mount -o "$MOUNT_OPTS" "$SRC" "$TARGET"
