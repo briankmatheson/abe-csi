@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# abe-node-expand <volume_id> <volume_path> <bytes>
+#
+# Grow the filesystem of a mounted volume after its disk grew (the controller
+# had xdebbied grow it; the hypervisor passes the new size to this VM). Waits
+# for the disk to show at least <bytes> (a virtio-scsi disk is rescanned while
+# waiting), resizes the LUKS mapping if there is one, then grows ext4 online,
+# keeping the write-test reserve after its end (TEST_RESERVE, as when it was
+# made). Prints the disk's size in bytes.
+#
+# LUKS: when ABE_LUKS_KEY_STDIN=1 the passphrase comes on stdin (the
+# node-expand secret), for `cryptsetup resize`.
+set -euo pipefail
+source "$(dirname "$0")/common.sh"
+need_root
+require_cmds blockdev findmnt resize2fs dumpe2fs cryptsetup
+
+[[ $# -ge 3 ]] || { echo "usage: $0 <volume_id> <volume_path> <bytes> [KEY=VALUE...]" >&2; exit 2; }
+VOL_ID="$1"; TARGET="$2"; WANT="$3"; shift 3
+parse_kv "$@"
+TEST_RESERVE=${ABE_PARAM_TEST_RESERVE:-${ABE_TEST_RESERVE:-$DEFAULT_TEST_RESERVE}}
+TIMEOUT=${ABE_EXPAND_TIMEOUT:-120}
+
+LUKS_KEY=""
+if [[ "${ABE_LUKS_KEY_STDIN:-0}" == "1" ]]; then
+  LUKS_KEY=$(cat)
+fi
+
+DEV=$(guest_dev "$VOL_ID")
+[[ -b "$DEV" ]] || die "$VOL_ID is not attached here (no $DEV)"
+findmnt -M "$TARGET" >/dev/null 2>&1 || die "$TARGET is not mounted"
+
+# --- the disk ------------------------------------------------------------
+KDEV=$(basename "$(readlink -f "$DEV")")
+RESCAN="/sys/class/block/$KDEV/device/rescan"   # SCSI disks only
+deadline=$((SECONDS + TIMEOUT))
+size=$(blockdev --getsize64 "$DEV")
+while (( size < WANT )); do
+  if (( SECONDS >= deadline )); then
+    die "$DEV is still $size bytes of the $WANT asked for after ${TIMEOUT}s: the hypervisor has not passed the new size on (it needs xdebbie 0.22 or later; xdctl volume describe $VOL_ID)"
+  fi
+  [[ -w "$RESCAN" ]] && echo 1 > "$RESCAN" 2>/dev/null || true
+  sleep 2
+  size=$(blockdev --getsize64 "$DEV")
+done
+log "$DEV ($KDEV) is $size bytes"
+
+# --- encryption -----------------------------------------------------------
+SRC=$(findmnt -n -o SOURCE -M "$TARGET")
+MAP=$(mapper_name "$VOL_ID")
+if [[ "$SRC" == "/dev/mapper/$MAP" ]]; then
+  log "cryptsetup resize $MAP"
+  if [[ -n "$LUKS_KEY" ]]; then
+    printf '%s' "$LUKS_KEY" | cryptsetup resize --key-file=- "$MAP"
+  else
+    cryptsetup resize "$MAP" || die "cryptsetup resize $MAP failed; an encrypted volume may need its passphrase (StorageClass csi.storage.k8s.io/node-expand-secret-name)"
+  fi
+fi
+fsize=$(blockdev --getsize64 "$SRC")
+
+# --- filesystem -----------------------------------------------------------
+FST=$(findmnt -n -o FSTYPE -M "$TARGET")
+case "$FST" in
+  ext4|ext3|ext2)
+    blocks=$(ext4_blocks_for "$fsize" "$TEST_RESERVE")
+    have=$(dumpe2fs -h "$SRC" 2>/dev/null | awk -F: '/^Block count:/ {gsub(/ /,"",$2); print $2}')
+    bsize=$(dumpe2fs -h "$SRC" 2>/dev/null | awk -F: '/^Block size:/ {gsub(/ /,"",$2); print $2}')
+    [[ -n "$have" && -n "$bsize" ]] || die "cannot read the ext4 superblock on $SRC"
+    # in the filesystem's own block size
+    blocks=$(( blocks * 4096 / bsize ))
+    if (( blocks > have )); then
+      log "resize2fs $SRC: $have -> $blocks blocks of $bsize bytes, $(( fsize - blocks * bsize )) bytes left after its end"
+      resize2fs "$SRC" "$blocks" >&2
+    else
+      log "$SRC already has $have blocks of $bsize bytes; nothing to grow"
+    fi
+    ;;
+  *) die "growing a $FST filesystem is not supported (ext4 only)" ;;
+esac
+echo "$size"

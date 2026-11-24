@@ -55,6 +55,11 @@ impl From<ScriptError> for Status {
         if e.script == "abe-create-volume" && e.code == Some(EXIT_NO_SPACE) {
             return Status::resource_exhausted(e.last_line().to_string());
         }
+        // a grow its ABE has no room for: OUT_OF_RANGE, the spec's answer
+        // for a ControllerExpandVolume that cannot be met
+        if e.script == "abe-grow-volume" && e.code == Some(EXIT_NO_SPACE) {
+            return Status::out_of_range(e.last_line().to_string());
+        }
         let how = match e.code {
             Some(c) => format!("exit status: {}", c),
             None => "killed by a signal".to_string(),

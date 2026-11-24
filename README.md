@@ -160,7 +160,11 @@ hypervisor shows what the cluster has made and where it is plugged in.
 
 ## Known limits
 
-- No volume expansion (`allowVolumeExpansion: false`).
+- Volume expansion (0.6.0) needs xdebbie >= 0.22 (`POST /v1/volumes/{id}/grow`)
+  and abe >= 0.7.2; it is online only (the volume stays mounted) and ext4
+  only. An encrypted volume grows only if its PV carries the node-expand
+  Secret, which comes from the StorageClass when the PV is made (see
+  `k8s/storageclass.yaml`). Volumes never shrink.
 - No `NodeStageVolume`: several pods on one node share the mount via
   repeated `NodePublishVolume`; the disk is unplugged when the last one
   unpublishes.

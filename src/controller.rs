@@ -81,6 +81,29 @@ impl ControllerService {
     }
 }
 
+/// The size an expand asks for: the range's required bytes (its limit when
+/// only that is given). INVALID_ARGUMENT for no volume id or no size.
+pub fn expand_bytes(volume_id: &str, r: Option<&proto::CapacityRange>) -> Result<i64, Status> {
+    if volume_id.is_empty() {
+        return Err(Status::invalid_argument("volume_id is required"));
+    }
+    let want = r
+        .map(|r| {
+            if r.required_bytes > 0 {
+                r.required_bytes
+            } else {
+                r.limit_bytes
+            }
+        })
+        .unwrap_or(0);
+    if want <= 0 {
+        return Err(Status::invalid_argument(
+            "capacity_range with a size is required",
+        ));
+    }
+    Ok(want)
+}
+
 fn unimplemented<T>(what: &str) -> Result<Response<T>, Status> {
     Err(Status::unimplemented(format!(
         "{} is not supported by abe-csi",
@@ -179,7 +202,10 @@ impl proto::controller_server::Controller for ControllerService {
             r#type: Some(Type::Rpc(Rpc { r#type: t as i32 })),
         };
         Ok(Response::new(proto::ControllerGetCapabilitiesResponse {
-            capabilities: vec![cap(rpc::Type::CreateDeleteVolume)],
+            capabilities: vec![
+                cap(rpc::Type::CreateDeleteVolume),
+                cap(rpc::Type::ExpandVolume),
+            ],
         }))
     }
 
@@ -262,11 +288,43 @@ impl proto::controller_server::Controller for ControllerService {
     ) -> Result<Response<proto::ListSnapshotsResponse>, Status> {
         unimplemented("ListSnapshots")
     }
+    /// Grow the volume on its ABE through xdebbied (never shrinks; a volume
+    /// already that big is left alone). xdebbied has the hypervisor pass the
+    /// new size to the VM it is attached to; NodeExpandVolume then grows the
+    /// filesystem, so node expansion is required for a mounted volume.
     async fn controller_expand_volume(
         &self,
-        _r: Request<proto::ControllerExpandVolumeRequest>,
+        request: Request<proto::ControllerExpandVolumeRequest>,
     ) -> Result<Response<proto::ControllerExpandVolumeResponse>, Status> {
-        unimplemented("ControllerExpandVolume")
+        let req = request.into_inner();
+        let want = expand_bytes(&req.volume_id, req.capacity_range.as_ref())?;
+        tracing::info!("ControllerExpandVolume {} to {} bytes", req.volume_id, want);
+        let out = exec::run(
+            "abe-grow-volume",
+            &[req.volume_id.clone(), want.to_string()],
+        )?;
+        let grown: Created = serde_json::from_str(&out).map_err(|e| {
+            Status::internal(format!(
+                "abe-grow-volume printed something odd ({}): {}",
+                e, out
+            ))
+        })?;
+        if grown.bytes < want {
+            return Err(Status::internal(format!(
+                "{} is {} bytes after the grow, less than the {} asked for",
+                req.volume_id, grown.bytes, want
+            )));
+        }
+        let block = matches!(
+            req.volume_capability
+                .as_ref()
+                .and_then(|c| c.access_type.as_ref()),
+            Some(proto::volume_capability::AccessType::Block(_))
+        );
+        Ok(Response::new(proto::ControllerExpandVolumeResponse {
+            capacity_bytes: grown.bytes,
+            node_expansion_required: !block,
+        }))
     }
     async fn controller_get_volume(
         &self,
@@ -319,6 +377,24 @@ mod tests {
         assert_eq!(c.perf.unwrap().write_lat_us, 187.46);
         let no_perf: Created = serde_json::from_str(r#"{"id":"a","bytes":1}"#).unwrap();
         assert!(no_perf.perf.is_none());
+    }
+
+    #[test]
+    fn expand_asks_for_the_required_size() {
+        let r = |req, lim| proto::CapacityRange {
+            required_bytes: req,
+            limit_bytes: lim,
+        };
+        assert_eq!(expand_bytes("v", Some(&r(2 << 30, 0))).unwrap(), 2 << 30);
+        assert_eq!(expand_bytes("v", Some(&r(0, 3 << 30))).unwrap(), 3 << 30);
+        assert_eq!(
+            expand_bytes("v", None).unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
+        assert_eq!(
+            expand_bytes("", Some(&r(1, 0))).unwrap_err().code(),
+            tonic::Code::InvalidArgument
+        );
     }
 
     #[test]

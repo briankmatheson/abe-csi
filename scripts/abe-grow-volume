@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# abe-grow-volume <volume_id> <bytes>
+#
+# Ask xdebbied to grow a volume (POST /v1/volumes/<id>/grow, xdebbie >= 0.22,
+# abe >= 0.7.2). Never shrinks; a volume already that big is left alone.
+# Prints the Volume record as JSON: the controller reads its bytes. Where the
+# volume is attached, xdebbied then has the hypervisor pass the new size to
+# the guest; the filesystem is grown by abe-node-expand on the node.
+set -euo pipefail
+source "$(dirname "$0")/common.sh"
+require_cmds curl jq
+
+[[ $# -eq 2 ]] || { echo "usage: $0 <volume_id> <bytes>" >&2; exit 2; }
+VOL_ID="$1"; BYTES="$2"
+[[ "$BYTES" =~ ^[0-9]+$ && "$BYTES" -gt 0 ]] || die "bytes must be a positive number, not '$BYTES'"
+
+log "growing $VOL_ID to $BYTES bytes via $XDEBBIE_URL"
+xd POST "/volumes/$VOL_ID/grow" "{\"bytes\":$BYTES}" || die "xdebbied unreachable at $XDEBBIE_URL"
+RESP=$XD_BODY
+case "$XD_CODE" in
+  2*) ;;
+  404|405)
+    # 405/404 on the route itself: an xdebbied from before volume grow
+    if [[ "$XD_CODE" == 405 ]] || ! echo "$RESP" | jq -e '.error | test("volume")' >/dev/null 2>&1; then
+      die "xdebbied at $XDEBBIE_URL cannot grow volumes ($XD_CODE): it needs xdebbie 0.22 or later"
+    fi
+    die "xdebbied grow $VOL_ID: $(xd_err "$RESP")" ;;
+  507) log "$(echo "$RESP" | jq -r '.error // .' 2>/dev/null | head -c 300)"; exit "$EXIT_NO_SPACE" ;;
+  *) die "xdebbied grow $VOL_ID: $(xd_err "$RESP")" ;;
+esac
+GOT=$(echo "$RESP" | jq -r '.bytes // 0')
+[[ "$GOT" -ge "$BYTES" ]] || die "xdebbied says $VOL_ID has $GOT bytes, less than the $BYTES asked for"
+log "$VOL_ID is $GOT bytes"
+echo "$RESP"
