@@ -6,6 +6,12 @@ pub struct NodeService {
     node_id: String,
 }
 
+impl NodeService {
+    pub fn node_id(&self) -> &str {
+        &self.node_id
+    }
+}
+
 impl Default for NodeService {
     fn default() -> Self {
         // Set from the downward API (spec.nodeName) in node.yaml; fall back
@@ -84,6 +90,8 @@ impl proto::node_server::Node for NodeService {
 
         exec::run_with_stdin("abe-attach-and-mount", &args, passphrase)?;
         tracing::info!("NodePublishVolume {} mounted", req.volume_id);
+        // the network to its storage host, on its PV (netlat.rs), in the background
+        crate::netlat::watch(&req.volume_id, &self.node_id);
         Ok(Response::new(proto::NodePublishVolumeResponse {}))
     }
 
@@ -106,6 +114,7 @@ impl proto::node_server::Node for NodeService {
             "abe-unmount-and-detach",
             &[req.volume_id.clone(), req.target_path.clone()],
         )?;
+        crate::netlat::unwatch(&req.volume_id);
         Ok(Response::new(proto::NodeUnpublishVolumeResponse {}))
     }
 

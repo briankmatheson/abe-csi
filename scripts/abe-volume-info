@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# abe-volume-info <volume_id>
+#
+# Print xdebbied's record of one volume as JSON on stdout: its name (the PV
+# it was made for), the ABE API that owns it (`server`), where its data is
+# served from (`traddr`:`port`, NVMe/TCP, which the hypervisor host
+# connects to), and where it is attached. The node plugin reads it to know
+# which PV to annotate and which storage host to measure the network to
+# (src/netlat.rs).
+set -euo pipefail
+source "$(dirname "$0")/common.sh"
+require_cmds curl jq
+
+[[ $# -eq 1 ]] || { echo "usage: $0 <volume_id>" >&2; exit 2; }
+XD_TIMEOUT=${XD_TIMEOUT:-15} xd GET "/volumes/$1" || die "xdebbied unreachable at $XDEBBIE_URL"
+xd_ok || die "xdebbied volume $1: $(xd_err "$XD_BODY")"
+printf '%s\n' "$XD_BODY"

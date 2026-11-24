@@ -3,6 +3,22 @@
 All notable changes to abe-csi will be documented in this file.
 
 
+## [0.5.6] - 2026-11-24
+
+### Added
+- Network latency to storage, on the PV and apart from the disk's: the node
+  plugin times TCP round trips from the node using a volume to the storage
+  host serving it (`traddr`, on the ABE API's port) and writes
+  `abe.csi/net-rtt-p50-us`, `-p99-us`, `-min-us`, `-samples`, `-target`,
+  `-from` and `-at`. Measured when the volume is mounted, then every
+  `ABE_NET_RTT_INTERVAL` seconds (600, jittered) while it stays mounted,
+  and for volumes already mounted when the plugin starts; written only when
+  the numbers moved or every 6 hours. On where `ABE_NET_RTT=1` (node.yaml);
+  needs the new `abe-csi-node-role` (patch persistentvolumes).
+- `abe.csi/fio-where: storage-host` on new volumes: `write-lat-us` and the
+  other fio numbers are the disk, measured by ABE on its own host.
+- `abe-volume-info <volume_id>`: xdebbied's record of one volume as JSON.
+
 ## [0.5.5] - 2026-11-22
 
 ### Added

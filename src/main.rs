@@ -16,6 +16,7 @@ mod drained;
 mod exec;
 mod identity;
 mod k8s;
+mod netlat;
 mod node;
 
 use controller::ControllerService;
@@ -91,6 +92,14 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(drained::run());
     }
 
+    // The node plugin keeps each mounted volume's PV told how far, in network
+    // round trips, its storage host is (netlat.rs). Only where ABE_NET_RTT=1
+    // (node.yaml); this picks up the volumes already mounted at start.
+    let node = NodeService::default();
+    if netlat::enabled() {
+        netlat::watch_mounted(node.node_id());
+    }
+
     Server::builder()
         .add_service(csi::identity_server::IdentityServer::new(
             IdentityService::default(),
@@ -98,7 +107,7 @@ async fn main() -> anyhow::Result<()> {
         .add_service(csi::controller_server::ControllerServer::new(
             ControllerService,
         ))
-        .add_service(csi::node_server::NodeServer::new(NodeService::default()))
+        .add_service(csi::node_server::NodeServer::new(node))
         .serve_with_incoming(UnixListenerStream::new(uds))
         .await?;
 

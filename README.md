@@ -102,6 +102,45 @@ for it (up to 10 minutes, backing off to 10s) and merge-patches only those
 keys; it checks `spec.csi.volumeHandle` first. If the ABE host has no
 `fio` or `ABE_FIO_SECONDS=0`, there is no `perf` and nothing is annotated.
 The provisioner's `--timeout` is 120s to leave room for the fio run.
+New volumes also carry `abe.csi/fio-where: storage-host`: these numbers are
+the disk alone, measured on the storage host, with no network in them.
+
+### Network latency to storage (`net-rtt-*`)
+
+The network is measured apart, from the node that uses the volume (node
+plugin, `ABE_NET_RTT=1`):
+
+```
+abe.csi/net-rtt-p50-us: "182"
+abe.csi/net-rtt-p99-us: "611"
+abe.csi/net-rtt-min-us: "141"
+abe.csi/net-rtt-samples: "20"
+abe.csi/net-rtt-target: "10.22.0.1:2"
+abe.csi/net-rtt-from: "w10-md-snhps-4g5zr"
+abe.csi/net-rtt-at: "2026-11-24T13:05:09Z"
+```
+
+A volume's data reaches the VM as a virtio disk: the hypervisor host holds
+the NVMe/TCP connection to the storage host (`traddr`), so the guest cannot
+time that hop itself. It times the next best thing: TCP round trips from
+itself to the same storage host, which is the host's hop plus the short
+guest-to-host bridge hop -- an upper bound for the network part of each I/O.
+It connects to the ABE API's port on `traddr` (from the volume's `server`),
+not the NVMe/TCP port, so the storage host logs nothing; a refused connect
+is a round trip too. 20 samples, 50 ms apart: median, 99th percentile and
+minimum, in microseconds.
+
+When: once a volume is mounted, then every `ABE_NET_RTT_INTERVAL` seconds
+(600, jittered +-20%) while it is, and for every volume already mounted when
+the plugin starts (found from kubelet's `vol_data.json`). Volumes on the
+same storage host share a measurement for a minute. The PV is patched only
+when the median moved by over 25% (and 50 us), the 99th percentile by over
+50% (and 200 us), or the last write is 6 hours old. Needs the
+`abe-csi-node-role` binding (`k8s/rbac.yaml`): patch on persistentvolumes.
+
+```sh
+kubectl get pv -o custom-columns='PV:.metadata.name,DISK-US:.metadata.annotations.abe\.csi/write-lat-us,NET-P50-US:.metadata.annotations.abe\.csi/net-rtt-p50-us,NET-P99-US:.metadata.annotations.abe\.csi/net-rtt-p99-us'
+```
 
 ## Deploy
 
