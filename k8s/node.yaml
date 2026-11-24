@@ -41,6 +41,14 @@ spec:
         # ABE_IOPS_CAPACITY set, via xdebbied's /v1/qos); scripts/abe-shape.
         - name: ABE_SHAPE
           value: "1"
+        # Time TCP round trips from this node to the storage host behind each
+        # mounted volume and write them on its PV as abe.csi/net-rtt-*, apart
+        # from the disk's own abe.csi/write-lat-us (src/netlat.rs). Needs the
+        # abe-csi-node-role binding in rbac.yaml (patch persistentvolumes).
+        - name: ABE_NET_RTT
+          value: "1"
+        # - name: ABE_NET_RTT_INTERVAL   # seconds between measurements (600)
+        # - name: ABE_NET_RTT_SAMPLES    # round trips per measurement (20)
         securityContext:
           privileged: true
         volumeMounts:

@@ -40,6 +40,10 @@ impl Perf {
             (k("write-mib-s"), fmt_num(self.write_mib_s)),
             (k("write-iops"), fmt_num(self.write_iops)),
             (k("write-lat-us"), fmt_num(self.write_lat_us)),
+            // where these were measured: on the storage host, against the
+            // new volume itself -- the disk, no network in it (the network
+            // is abe.csi/net-rtt-*, from the node: netlat.rs)
+            (k("fio-where"), "storage-host".to_string()),
         ])
     }
 }
@@ -295,7 +299,10 @@ mod tests {
         assert_eq!(a["abe.csi/write-mib-s"], "19.53");
         assert_eq!(a["abe.csi/write-iops"], "5000");
         assert_eq!(a["abe.csi/write-lat-us"], "187.46");
-        assert_eq!(a.len(), 6);
+        // the disk, measured on the storage host: apart from net-rtt-*
+        assert_eq!(a["abe.csi/fio-where"], "storage-host");
+        assert!(a.keys().all(|k| !k.starts_with("abe.csi/net-")));
+        assert_eq!(a.len(), 7);
     }
 
     #[test]

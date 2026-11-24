@@ -1,6 +1,6 @@
 [package]
 name = "abe-csi-rs"
-version = "0.5.5"
+version = "0.5.6"
 license = "GPL-3.0-or-later"
 edition = "2021"
 rust-version = "1.88"
@@ -9,7 +9,7 @@ rust-version = "1.88"
 tonic = { version = "0.12", features = ["transport"] }
 prost = "0.13"
 prost-types = "0.13"
-tokio = { version = "1.40", features = ["rt-multi-thread", "macros"] }
+tokio = { version = "1.40", features = ["rt-multi-thread", "macros", "net", "time"] }
 anyhow = "1.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
