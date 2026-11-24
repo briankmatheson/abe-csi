@@ -127,3 +127,22 @@ wait_device() {
 }
 
 mapper_name() { echo "abe-$1"; }
+
+# --- sizes -------------------------------------------------------------------
+
+# The default write-test reserve: bytes left after an ext4 filesystem's end
+# (see TEST_RESERVE in abe-attach-and-mount).
+DEFAULT_TEST_RESERVE=67108864
+
+# ext4_blocks_for <device bytes> <reserve bytes>: how many 4 KiB blocks the
+# filesystem gets on a device that size, the reserve left after its end;
+# devices under 8x the reserve get none. Used when it is made and when it
+# grows, so both leave the same tail.
+ext4_blocks_for() {
+  local size="$1" reserve="$2"
+  if [[ "$reserve" -gt 0 && "$size" -ge $(( reserve * 8 )) ]]; then
+    echo $(( (size - reserve) / 4096 ))
+  else
+    echo $(( size / 4096 ))
+  fi
+}

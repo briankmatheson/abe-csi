@@ -124,14 +124,9 @@ impl proto::node_server::Node for NodeService {
     ) -> Result<Response<proto::NodeGetCapabilitiesResponse>, Status> {
         // No STAGE_UNSTAGE: kubelet goes straight to NodePublishVolume.
         // GET_VOLUME_STATS: kubelet asks how full each volume is.
+        // EXPAND_VOLUME: kubelet grows the filesystem after a resize.
         Ok(Response::new(proto::NodeGetCapabilitiesResponse {
-            capabilities: vec![proto::NodeServiceCapability {
-                r#type: Some(proto::node_service_capability::Type::Rpc(
-                    proto::node_service_capability::Rpc {
-                        r#type: proto::node_service_capability::rpc::Type::GetVolumeStats as i32,
-                    },
-                )),
-            }],
+            capabilities: node_capabilities(),
         }))
     }
 
@@ -180,11 +175,90 @@ impl proto::node_server::Node for NodeService {
             volume_condition: None,
         }))
     }
+    /// Grow the filesystem of a mounted volume after the controller grew
+    /// the volume: abe-node-expand waits for the disk to show the new size,
+    /// resizes LUKS if any, and grows ext4 online, keeping the write-test
+    /// reserve after its end. A raw block volume has nothing to grow here.
     async fn node_expand_volume(
         &self,
-        _r: Request<proto::NodeExpandVolumeRequest>,
+        request: Request<proto::NodeExpandVolumeRequest>,
     ) -> Result<Response<proto::NodeExpandVolumeResponse>, Status> {
-        unimplemented("NodeExpandVolume")
+        let req = request.into_inner();
+        if req.volume_path.is_empty() {
+            return Err(Status::invalid_argument("volume_path is required"));
+        }
+        let want = crate::controller::expand_bytes(&req.volume_id, req.capacity_range.as_ref())?;
+        if matches!(
+            req.volume_capability
+                .as_ref()
+                .and_then(|c| c.access_type.as_ref()),
+            Some(proto::volume_capability::AccessType::Block(_))
+        ) {
+            return Ok(Response::new(proto::NodeExpandVolumeResponse {
+                capacity_bytes: want,
+            }));
+        }
+        tracing::info!(
+            "NodeExpandVolume {} at {} to {} bytes",
+            req.volume_id,
+            req.volume_path,
+            want
+        );
+        let passphrase = ["passphrase", "key", "luks-key"]
+            .iter()
+            .find_map(|k| req.secrets.get(*k))
+            .filter(|s| !s.is_empty())
+            .map(String::as_str);
+        let out = exec::run_with_stdin(
+            "abe-node-expand",
+            &[
+                req.volume_id.clone(),
+                req.volume_path.clone(),
+                want.to_string(),
+            ],
+            passphrase,
+        )?;
+        let bytes: i64 = out.trim().parse().map_err(|_| {
+            Status::internal(format!("abe-node-expand printed something odd: {out}"))
+        })?;
+        Ok(Response::new(proto::NodeExpandVolumeResponse {
+            capacity_bytes: bytes,
+        }))
+    }
+}
+
+/// What NodeGetCapabilities answers.
+fn node_capabilities() -> Vec<proto::NodeServiceCapability> {
+    use proto::node_service_capability::{rpc, Rpc, Type};
+    [rpc::Type::GetVolumeStats, rpc::Type::ExpandVolume]
+        .into_iter()
+        .map(|t| proto::NodeServiceCapability {
+            r#type: Some(Type::Rpc(Rpc { r#type: t as i32 })),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::*;
+
+    #[test]
+    fn stats_and_expand() {
+        use proto::node_service_capability::{rpc, Type};
+        let t: Vec<i32> = node_capabilities()
+            .into_iter()
+            .filter_map(|c| match c.r#type {
+                Some(Type::Rpc(r)) => Some(r.r#type),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            t,
+            vec![
+                rpc::Type::GetVolumeStats as i32,
+                rpc::Type::ExpandVolume as i32
+            ]
+        );
     }
 }
 
@@ -271,5 +345,39 @@ mod volume_stats_tests {
     fn a_missing_path_is_not_found() {
         let e = volume_usage("/no/such/abe/volume").unwrap_err();
         assert_eq!(e.code(), tonic::Code::NotFound);
+    }
+}
+
+#[cfg(test)]
+mod reserve_tests {
+    /// `ext4_blocks_for` in scripts/common.sh: the same tail is left after
+    /// ext4 when it is made and when it grows.
+    fn blocks(size: u64, reserve: u64) -> u64 {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        let out = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(format!(
+                "XDEBBIE_URL=http://x source {dir}/scripts/common.sh 2>/dev/null; ext4_blocks_for {size} {reserve}"
+            ))
+            .output()
+            .expect("bash");
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
+    }
+
+    #[test]
+    fn reserve_left_after_the_filesystem() {
+        let r = 64 << 20;
+        // 1 GiB: 64 MiB left over
+        assert_eq!(blocks(1 << 30, r), ((1u64 << 30) - r) / 4096);
+        // grown to 2 GiB: still 64 MiB left over, the filesystem takes the rest
+        assert_eq!(blocks(2 << 30, r), ((2u64 << 30) - r) / 4096);
+        // under 8x the reserve: none
+        assert_eq!(blocks(256 << 20, r), (256u64 << 20) / 4096);
+        // reserve 0: the whole device
+        assert_eq!(blocks(1 << 30, 0), (1u64 << 30) / 4096);
     }
 }

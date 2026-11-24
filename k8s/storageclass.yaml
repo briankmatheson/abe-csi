@@ -12,7 +12,15 @@ parameters:
   # cryptsetup on stdin. Remove both keys for unencrypted volumes.
   csi.storage.k8s.io/node-publish-secret-name: abe-luks
   csi.storage.k8s.io/node-publish-secret-namespace: kube-system
+  # The same Secret for growing (abe-csi >= 0.6.0): an encrypted volume's
+  # LUKS mapping is resized with it (cryptsetup resize). Kubelet copies it
+  # to each PV when the PV is made, so volumes made before this line was
+  # here cannot grow while encrypted (NodeExpandVolume says so).
+  # StorageClass parameters cannot be changed in place: delete and re-create
+  # the class (PVs and PVCs keep working).
+  csi.storage.k8s.io/node-expand-secret-name: abe-luks
+  csi.storage.k8s.io/node-expand-secret-namespace: kube-system
 reclaimPolicy: Delete
 volumeBindingMode: Immediate
-# Expansion isn't implemented.
-allowVolumeExpansion: false
+# abe-csi >= 0.6.0 with xdebbie >= 0.22 and abe >= 0.7.2 (mutable in place).
+allowVolumeExpansion: true

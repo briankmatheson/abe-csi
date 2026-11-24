@@ -54,6 +54,19 @@ spec:
         volumeMounts:
         - name: socket-dir
           mountPath: /csi
+      # Volume expansion (abe-csi >= 0.6.0): a bigger PVC -> ControllerExpandVolume
+      # (xdebbied grows it on ABE, the hypervisor passes the size to the VM),
+      # then kubelet's NodeExpandVolume grows the filesystem.
+      - name: csi-resizer
+        image: registry.k8s.io/sig-storage/csi-resizer:v1.12.0
+        args:
+        - "--csi-address=unix:///csi/csi.sock"
+        - "--v=5"
+        - "--timeout=120s"
+        - "--handle-volume-inuse-error=false"
+        volumeMounts:
+        - name: socket-dir
+          mountPath: /csi
       volumes:
       # Private to this pod: only the provisioner sidecar talks to the
       # controller socket. Sharing the kubelet plugin dir here would make the

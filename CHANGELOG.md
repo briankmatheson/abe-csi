@@ -3,6 +3,23 @@
 All notable changes to abe-csi will be documented in this file.
 
 
+## [0.6.0] - 2026-11-24
+
+### Added
+- Volume expansion, online: `allowVolumeExpansion: true`, a `csi-resizer`
+  sidecar in the controller and its ClusterRole (`abe-csi-resizer-role`).
+  ControllerExpandVolume asks xdebbied to grow the volume
+  (`POST /v1/volumes/{id}/grow`, `abe-grow-volume`; xdebbie >= 0.22, abe >=
+  0.7.2; never shrinks; no room on ABE is OUT_OF_RANGE); xdebbied has the
+  hypervisor pass the new size to the VM. NodeExpandVolume
+  (`abe-node-expand`) waits for the disk to show it (rescanning a SCSI
+  disk), resizes the LUKS mapping with the node-expand Secret, and grows
+  ext4 online, keeping the write-test reserve after its end (the same
+  `ext4_blocks_for` the first mkfs uses).
+- `k8s/storageclass.yaml` passes `abe-luks` as the node-expand Secret too.
+  StorageClass parameters cannot change in place: re-create the class; PVs
+  made before keep no node-expand Secret, so encrypted ones cannot grow.
+
 ## [0.5.6] - 2026-11-24
 
 ### Added

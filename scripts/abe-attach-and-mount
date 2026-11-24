@@ -27,7 +27,7 @@ VOL_ID="$1"; TARGET="$2"; shift 2
 parse_kv "$@"
 FS_TYPE=${ABE_PARAM_FS_TYPE:-ext4}
 MOUNT_OPTS=${ABE_PARAM_MOUNT_OPTS:-defaults}
-TEST_RESERVE=${ABE_PARAM_TEST_RESERVE:-67108864}
+TEST_RESERVE=${ABE_PARAM_TEST_RESERVE:-$DEFAULT_TEST_RESERVE}
 # Two reconcile ticks plus a host-side nvme connect is normal; a VM that is
 # still provisioning can take longer and kubelet retries anyway.
 ATTACH_TIMEOUT=${ABE_ATTACH_TIMEOUT:-90}
@@ -94,7 +94,7 @@ if [[ -z "$(blkid -p -o value -s TYPE "$SRC" 2>/dev/null)" ]]; then
   # tail is the write-test reserve (see TEST_RESERVE above)
   size=$(blockdev --getsize64 "$SRC")
   if [[ "$FS_TYPE" == ext4 && "$TEST_RESERVE" -gt 0 && "$size" -ge $(( TEST_RESERVE * 8 )) ]]; then
-    blocks=$(( (size - TEST_RESERVE) / 4096 ))
+    blocks=$(ext4_blocks_for "$size" "$TEST_RESERVE")
     log "mkfs.ext4 $SRC: $blocks blocks of 4 KiB, $(( size - blocks * 4096 )) bytes left as the write-test reserve"
     mkfs.ext4 -q -b 4096 "$SRC" "$blocks"
   else
