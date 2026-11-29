@@ -3,6 +3,15 @@
 All notable changes to abe-csi will be documented in this file.
 
 
+## [0.6.1] - 2026-11-29
+
+### Changed
+- Release only, no code change from 0.6.0. A stale image (an April
+  `abe-csi:latest`) went into the registry as `abe-csi:v0.6.0`: its Identity
+  service answers Unimplemented, so the provisioner, resizer and
+  node-driver-registrar sidecars crash-loop. Use `abe-csi:0.6.1`. Image tags
+  have no `v`; git tags do.
+
 ## [0.6.0] - 2026-11-24
 
 ### Added
