@@ -194,7 +194,7 @@ fill it in (here with `envsubst`) before applying. REGISTRY is your
 registry (an example: `registry.example.org`); image tags have no `v`.
 
 ```sh
-export ABE_CSI_IMAGE=REGISTRY/abe-csi:0.6.1
+export ABE_CSI_IMAGE=REGISTRY/abe-csi:0.6.2
 docker build -t "$ABE_CSI_IMAGE" .
 docker push "$ABE_CSI_IMAGE"
 kubectl -n kube-system create secret generic abe-csi-xdebbie \
