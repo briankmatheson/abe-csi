@@ -3,6 +3,16 @@
 All notable changes to abe-csi will be documented in this file.
 
 
+## [Unreleased]
+
+### Changed
+- New LUKS volumes use argon2id with 64 MiB of memory and one thread
+  (`ABE_LUKS_PBKDF_MEMORY`, KiB), not cryptsetup's default of up to 1 GiB.
+  The passphrase is random, so the extra cost added no security. It cost up
+  to 1 GiB at every format and open, and on eyrie (4 GiB nodes) it got the
+  node plugin OOM-killed partway through `luksFormat`, leaving a volume that
+  no mount could open. Existing volumes are unchanged.
+
 ## [0.6.1] - 2026-11-29
 
 ### Changed
