@@ -65,6 +65,15 @@ StorageClass to a Secret with a `passphrase` key (see
 stdin. It is never put in argv, the environment, or logs. Volumes are
 LUKS2, mapped as `/dev/mapper/abe-<id>`.
 
+New volumes are formatted with argon2id at 64 MiB and one thread
+(`ABE_LUKS_PBKDF_MEMORY`, in KiB, on the node plugin). The passphrase is
+random, so cryptsetup's default cost (up to 1 GiB, at every format and every
+open) bought no security, only memory: on a 4 GiB node it got the node
+plugin OOM-killed partway through `luksFormat`, leaving a header with no usable
+keyslot (`No usable keyslot is available` on every later mount). Volumes
+made before 0.6.2 keep their own cost; give the node plugin a memory limit
+well above it (1408Mi covers the old default).
+
 Omit the secret parameters for unencrypted volumes. A LUKS volume published
 without a passphrase, or a non-LUKS volume with data published *with* one,
 is refused rather than guessed at.

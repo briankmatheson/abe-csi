@@ -17,6 +17,13 @@
 # stdin (the CSI driver pipes the node-publish secret in). It is never
 # placed in argv or the environment. Without a passphrase the volume is
 # used unencrypted.
+#
+# ABE_LUKS_PBKDF_MEMORY (KiB, default 65536): argon2id memory cost for NEW
+# volumes. The passphrase is random (openssl rand -base64 48: 288 bits), so a
+# costly key derivation buys no security; cryptsetup's default (up to 1 GiB)
+# only costs memory at every format and every open -- enough to get the
+# node plugin OOM-killed mid-luksFormat on a 4 GiB node, leaving a header
+# with no usable keyslot. Volumes made earlier keep their own cost.
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 need_root
@@ -77,8 +84,12 @@ if [[ -n "$LUKS_KEY" ]]; then
       if [[ -n "$existing_type" ]]; then
         die "$DEV already has a $existing_type signature but is not LUKS; refusing to format"
       fi
-      log "luksFormat $DEV"
-      printf '%s' "$LUKS_KEY" | cryptsetup -q luksFormat --type luks2 --key-file=- "$DEV"
+      pbkdf_mem=${ABE_LUKS_PBKDF_MEMORY:-65536}
+      [[ "$pbkdf_mem" =~ ^[0-9]+$ ]] || die "ABE_LUKS_PBKDF_MEMORY must be KiB, got $pbkdf_mem"
+      log "luksFormat $DEV (argon2id, $pbkdf_mem KiB)"
+      printf '%s' "$LUKS_KEY" | cryptsetup -q luksFormat --type luks2 \
+        --pbkdf argon2id --pbkdf-memory "$pbkdf_mem" --pbkdf-parallel 1 \
+        --key-file=- "$DEV"
     fi
     log "luksOpen $DEV -> $MAP"
     printf '%s' "$LUKS_KEY" | cryptsetup open --key-file=- "$DEV" "$MAP"
