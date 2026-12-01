@@ -2,8 +2,9 @@
 
 All notable changes to abe-csi will be documented in this file.
 
-
 ## [Unreleased]
+
+## [0.6.2] - 2026-12-01
 
 ### Changed
 - New LUKS volumes use argon2id with 64 MiB of memory and one thread
