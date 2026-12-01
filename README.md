@@ -42,13 +42,36 @@ text or a path, and without it an https url is checked against the system
 roots only.
 
 StorageClass parameter `host` (optional) names the hypervisor whose ABE
-should hold the volumes; the default is any healthy host with one.
+should hold the volumes (its xdebbied host name); the default is any
+healthy host with one. It is the only parameter the driver reads itself;
+the `csi.storage.k8s.io/*` ones are for the sidecars and kubelet (see
+[Encryption](#encryption)).
+
+The node plugin's settings are environment variables in `k8s/node.yaml`:
+
+| Variable | Default | What |
+|---|---|---|
+| `ABE_MAX_VOLUMES_PER_NODE` | `250` | abe volumes the scheduler puts on one node (xdebbied's virtio-scsi controller has 255 targets). `0` = unlimited. |
+| `ABE_LUKS_PBKDF_MEMORY` | `65536` | KiB of argon2id memory for new LUKS volumes. |
+| `ABE_SHAPE` | off (`1` in node.yaml) | Apply abe's IOPS ceilings ([below](#io-ceilings)). |
+| `ABE_QOS_INTERVAL` | `5` | Seconds between two `abe-shape` runs. |
+| `ABE_NET_RTT` | off (`1` in node.yaml) | Time round trips to the storage host ([below](#network-latency-to-storage-net-rtt-)). |
+| `ABE_NET_RTT_INTERVAL` | `600` | Seconds between measurements. |
+| `ABE_NET_RTT_SAMPLES` | `20` | Round trips per measurement. |
+| `ABE_ATTACH_TIMEOUT` | `90` | Seconds to wait for a hot-plugged disk to show up. |
+| `ABE_DETACH_TIMEOUT` | `30` | Seconds to wait for it to go. |
+| `ABE_EXPAND_TIMEOUT` | `120` | Seconds to wait for a grown disk to show its new size. |
+
+The controller has one of its own: `ABE_DRAINED_CLEANUP=1` (set in
+`k8s/controller.yaml`) detaches what is left on the VMs of cordoned,
+drained nodes.
 
 ## Size
 
 The PVC request becomes `bytes` in `POST /v1/volumes`; ABE makes the LV
 that size rounded up to a whole MiB and the driver reports what it made as
-the PV capacity. No expansion.
+the PV capacity. A PVC can grow, never shrink (see
+[Known limits](#known-limits)).
 
 When no ABE has room for the volume (xdebbied >= 0.15.0 answers 507),
 `CreateVolume` fails with `ResourceExhausted` and xdebbied's message, so
@@ -80,6 +103,19 @@ is refused rather than guessed at.
 
 Transport security is the host's business: ABE is reachable only on the
 hypervisors' WireGuard underlay.
+
+## IO ceilings
+
+abe shares each drive between its volumes and gives every volume an IOPS
+ceiling (abe's `/qos`; xdebbied passes it on as `GET /v1/qos`). With
+`ABE_SHAPE=1` the node plugin runs `abe-shape` after each mount and every
+`ABE_QOS_INTERVAL` seconds (5): it writes each volume's `ceiling_iops`
+into cgroup v2 `io.max` on `kubepods.slice`, as both the read and the write
+limit, for the virtio disk and its LUKS mapping. No ceiling (abe not
+shaping yet, an xdebbied without `/v1/qos`, a volume abe has not seen) means
+unlimited. Newer abe also publishes bytes/s ceilings and a read/write split
+(`ceiling_bps`, `read_ceiling_iops`, ...); abe-csi does not apply those
+yet.
 
 ## Performance annotations
 
@@ -125,7 +161,7 @@ abe.csi/net-rtt-p99-us: "611"
 abe.csi/net-rtt-min-us: "141"
 abe.csi/net-rtt-samples: "20"
 abe.csi/net-rtt-target: "10.22.0.1:2"
-abe.csi/net-rtt-from: "w10-md-snhps-4g5zr"
+abe.csi/net-rtt-from: "worker-md-abcde-12345"
 abe.csi/net-rtt-at: "2026-11-24T13:05:09Z"
 ```
 
@@ -153,18 +189,29 @@ kubectl get pv -o custom-columns='PV:.metadata.name,DISK-US:.metadata.annotation
 
 ## Deploy
 
+`k8s/controller.yaml` and `k8s/node.yaml` say `image: ${ABE_CSI_IMAGE}`;
+fill it in (here with `envsubst`) before applying. REGISTRY is your
+registry (an example: `registry.example.org`); image tags have no `v`.
+
 ```sh
-docker build -t registry.mesh.harlem.bmath.nyc/abe-csi:0.3.5 .
-docker push    registry.mesh.harlem.bmath.nyc/abe-csi:0.3.5
+export ABE_CSI_IMAGE=REGISTRY/abe-csi:0.6.1
+docker build -t "$ABE_CSI_IMAGE" .
+docker push "$ABE_CSI_IMAGE"
 kubectl -n kube-system create secret generic abe-csi-xdebbie \
   --from-literal=url=https://10.23.0.1:7443 --from-literal=token="$XDEBBIE_TOKEN" \
   --from-file=ca=/etc/xdebbie/api-ca.pem
 kubectl -n kube-system create secret generic abe-luks --from-literal=passphrase="$(openssl rand -base64 48)"
-kubectl apply -f k8s/rbac.yaml -f k8s/csi-driver.yaml -f k8s/controller.yaml -f k8s/node.yaml -f k8s/storageclass.yaml
-kubectl apply -f k8s/pvc.yaml -f k8s/debian-pod.yaml
+kubectl apply -f k8s/rbac.yaml -f k8s/csi-driver.yaml -f k8s/storageclass.yaml
+for f in controller node; do envsubst '$ABE_CSI_IMAGE' < k8s/$f.yaml | kubectl apply -f -; done
+kubectl apply -f k8s/pvc.yaml -f k8s/debian-pod.yaml   # a test volume and pod
 ```
 
-Needs xdebbied >= 0.9.0 (`/v1/volumes`). `xdctl volume ls` on the
+The two `create secret` lines fail if the Secret is there already; that is
+okay on a re-run. Keep the `abe-luks` passphrase somewhere safe, away from
+the cluster's backups: losing it loses every volume encrypted with it.
+
+Needs xdebbied >= 0.9.0 (`/v1/volumes`), >= 0.16 for https and >= 0.22 to
+grow volumes. `xdctl volume ls` on the
 hypervisor shows what the cluster has made and where it is plugged in.
 
 ## Known limits
@@ -174,6 +221,25 @@ hypervisor shows what the cluster has made and where it is plugged in.
   only. An encrypted volume grows only if its PV carries the node-expand
   Secret, which comes from the StorageClass when the PV is made (see
   `k8s/storageclass.yaml`). Volumes never shrink.
+- A StorageClass made before 0.6.0 has no node-expand Secret, and
+  StorageClass parameters cannot be changed in place. To add them, check
+  first, then delete and re-create the class (PVs and PVCs keep working;
+  only new PVs get the Secret):
+
+  ```sh
+  kubectl get sc abe-csi-sc -o jsonpath='{.parameters}{"\n"}'
+  kubectl get sc abe-csi-sc -o yaml > abe-csi-sc.before.yaml   # keep a copy
+  kubectl delete sc abe-csi-sc
+  kubectl apply -f k8s/storageclass.yaml
+  kubectl annotate sc abe-csi-sc storageclass.kubernetes.io/is-default-class=true --overwrite   # only if it was the default
+  ```
+
+  `k8s/storageclass.yaml` is this repo's class, not yours: if yours had
+  other parameters (`host`, no encryption), edit a copy of
+  `abe-csi-sc.before.yaml` instead (drop `metadata.uid`,
+  `resourceVersion`, `creationTimestamp` and `managedFields`; add the two
+  `node-expand-secret` keys) and apply that. Volumes made before keep no
+  node-expand Secret, so encrypted ones among them still cannot grow.
 - No `NodeStageVolume`: several pods on one node share the mount via
   repeated `NodePublishVolume`; the disk is unplugged when the last one
   unpublishes.
