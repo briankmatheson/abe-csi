@@ -37,10 +37,12 @@ spec:
         - name: XDEBBIE_CA
           valueFrom:
             secretKeyRef: {name: abe-csi-xdebbie, key: ca, optional: true}
-        # Apply abe's per-volume IOPS ceilings (abe >= 0.7.0 with
-        # ABE_IOPS_CAPACITY set, via xdebbied's /v1/qos); scripts/abe-shape.
+        # Apply abe's per-volume IOPS ceilings (abe >= 0.7.0, via xdebbied's
+        # /v1/qos) to cgroup io.max; scripts/abe-shape. abe measures the
+        # drive itself; until it has, there is no ceiling.
         - name: ABE_SHAPE
           value: "1"
+        # - name: ABE_QOS_INTERVAL       # seconds between abe-shape runs (5)
         # Time TCP round trips from this node to the storage host behind each
         # mounted volume and write them on its PV as abe.csi/net-rtt-*, apart
         # from the disk's own abe.csi/write-lat-us (src/netlat.rs). Needs the
@@ -49,6 +51,8 @@ spec:
           value: "1"
         # - name: ABE_NET_RTT_INTERVAL   # seconds between measurements (600)
         # - name: ABE_NET_RTT_SAMPLES    # round trips per measurement (20)
+        # - name: ABE_MAX_VOLUMES_PER_NODE  # abe volumes per node (250; 0 = no limit)
+        # - name: ABE_LUKS_PBKDF_MEMORY     # KiB of argon2id memory for new LUKS volumes (65536)
         securityContext:
           privileged: true
         volumeMounts:

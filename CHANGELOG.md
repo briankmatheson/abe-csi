@@ -13,6 +13,22 @@ All notable changes to abe-csi will be documented in this file.
   node plugin OOM-killed partway through `luksFormat`, leaving a volume that
   no mount could open. Existing volumes are unchanged.
 
+### Docs
+- README checked against the code (2026-12-01). Deploy fills in
+  `${ABE_CSI_IMAGE}` with envsubst (a plain `kubectl apply` of
+  controller.yaml and node.yaml cannot work) and builds `0.6.1` with a
+  REGISTRY placeholder, not a site registry at 0.3.5. "No expansion" under
+  Size is gone (0.6.0 grows volumes). New: a table of the node plugin's
+  settings with their defaults (`ABE_MAX_VOLUMES_PER_NODE` 250,
+  `ABE_LUKS_PBKDF_MEMORY`, the timeouts, ...), an "IO ceilings" section
+  (only `ceiling_iops` is applied; abe's bytes/s ceilings are not yet), and
+  the steps to give an existing StorageClass the node-expand Secret
+  (delete and re-create it; parameters are immutable).
+- `k8s/storageclass.yaml`: the `host` example is example.org, not a real
+  box. `k8s/node.yaml`: the `ABE_SHAPE` comment no longer says abe needs
+  `ABE_IOPS_CAPACITY` (it measures the drive); the other settings are
+  listed, commented out, with their defaults.
+
 ## [0.6.1] - 2026-11-29
 
 ### Changed
