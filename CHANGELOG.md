@@ -4,6 +4,8 @@ All notable changes to abe-csi will be documented in this file.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-02
+
 ### Changed
 - The controller runs 3 replicas, spread over nodes. Before, nothing
   coordinated replicas: each one's provisioner, resizer and drained-node
