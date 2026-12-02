@@ -12,7 +12,9 @@
 //! DaemonSet pods, and no pod using a PersistentVolumeClaim -- and has stayed
 //! that way for `ABE_DRAINED_GRACE` seconds (120), so a drain in progress or
 //! a node being uncordoned is never raced. Off unless `ABE_DRAINED_CLEANUP=1`
-//! (the controller's Deployment sets it; the node plugins do not).
+//! (the controller's Deployment sets it; the node plugins do not). With more
+//! than one controller replica, only the one holding the Lease
+//! `abe-csi-controller` acts (lease.rs).
 
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
@@ -20,6 +22,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::k8s;
+use crate::lease::Lease;
 
 const CONTROL_PLANE: [&str; 2] = [
     "node-role.kubernetes.io/control-plane",
@@ -349,13 +352,26 @@ pub async fn run() {
             return;
         }
     };
+    // With several controller replicas only the Lease holder acts. A holder
+    // that stops renewing loses it after three rounds (at least 15 s).
+    let mut lease = Lease::new(
+        k8s::Client::namespace(),
+        Lease::identity(),
+        (every * 3).max(Duration::from_secs(15)),
+    );
     tracing::info!(
-        "drained-node cleanup on: every {every:?}, after {grace:?} cordoned and drained"
+        "drained-node cleanup on: every {every:?}, after {grace:?} cordoned and drained, while this replica holds lease {}",
+        crate::lease::NAME
     );
     let mut since: HashMap<String, Instant> = HashMap::new();
     let mut tick = tokio::time::interval(every);
     loop {
         tick.tick().await;
+        if !lease.hold(&kube).await {
+            // A new leader starts its grace periods afresh.
+            since.clear();
+            continue;
+        }
         let (nodes, pods) = match (
             kube.get_json("/api/v1/nodes").await,
             kube.get_json("/api/v1/pods").await,

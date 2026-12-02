@@ -4,6 +4,18 @@ All notable changes to abe-csi will be documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- The controller runs 3 replicas, spread over nodes. Before, nothing
+  coordinated replicas: each one's provisioner, resizer and drained-node
+  cleanup acted on every PVC, resize and drained node (w10 had been scaled
+  to 3 by hand; creates by name kept it from making duplicates). Now the
+  sidecars run with `--leader-election`, and the drained-node cleanup and
+  the page's detach requests run only in the replica holding Lease
+  `abe-csi-controller` (renewed every `ABE_DRAINED_INTERVAL`, lost after
+  three missed rounds). `k8s/rbac.yaml` adds Role and RoleBinding
+  `abe-csi-controller-leases` (Leases in kube-system): apply it before the
+  new controller.yaml.
+
 ## [0.6.2] - 2026-12-01
 
 ### Changed

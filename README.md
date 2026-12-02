@@ -66,6 +66,13 @@ The controller has one of its own: `ABE_DRAINED_CLEANUP=1` (set in
 `k8s/controller.yaml`) detaches what is left on the VMs of cordoned,
 drained nodes.
 
+The controller runs 3 replicas. One leads at a time: the provisioner and
+resizer sidecars elect theirs with `--leader-election`, and the cleanup
+above runs only in the replica holding the Lease `abe-csi-controller`
+(kube-system). It renews it every `ABE_DRAINED_INTERVAL` seconds (30), and
+another replica takes over once it has gone three rounds (at least 15 s)
+without a renewal. `k8s/rbac.yaml` grants the Leases.
+
 ## Size
 
 The PVC request becomes `bytes` in `POST /v1/volumes`; ABE makes the LV

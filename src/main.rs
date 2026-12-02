@@ -16,6 +16,7 @@ mod drained;
 mod exec;
 mod identity;
 mod k8s;
+mod lease;
 mod netlat;
 mod node;
 
