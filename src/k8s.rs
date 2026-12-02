@@ -1,5 +1,6 @@
-//! Just enough of the Kubernetes API to annotate a PersistentVolume, and to
-//! list nodes and pods for the drained-node cleanup (drained.rs).
+//! Just enough of the Kubernetes API to annotate a PersistentVolume, to
+//! list nodes and pods for the drained-node cleanup (drained.rs), and to
+//! hold its Lease (lease.rs).
 //!
 //! The controller runs in-cluster with the provisioner's ServiceAccount,
 //! which already has `get`/`patch` on persistentvolumes. We talk to the API
@@ -63,6 +64,59 @@ impl Client {
             ));
         }
         Ok(resp.json().await?)
+    }
+
+    /// GET an API path as JSON, or `None` if it does not exist.
+    pub async fn get_json_opt(&self, path: &str) -> Result<Option<Value>> {
+        let resp = self
+            .http
+            .get(format!("{}{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await?;
+        match resp.status() {
+            reqwest::StatusCode::NOT_FOUND => Ok(None),
+            s if s.is_success() => Ok(Some(resp.json().await?)),
+            s => Err(anyhow!(
+                "GET {path}: {s} {}",
+                resp.text().await.unwrap_or_default()
+            )),
+        }
+    }
+
+    /// POST (create) `body` at a collection path. `Ok(false)` on 409: it
+    /// exists already (someone else made it first).
+    pub async fn post_json(&self, path: &str, body: &Value) -> Result<bool> {
+        let req = self.http.post(format!("{}{path}", self.base));
+        Self::write(req.bearer_auth(&self.token).json(body), "POST", path).await
+    }
+
+    /// PUT (replace) `body` at an object path. `Ok(false)` on 409: its
+    /// resourceVersion is no longer current (someone else wrote it).
+    pub async fn put_json(&self, path: &str, body: &Value) -> Result<bool> {
+        let req = self.http.put(format!("{}{path}", self.base));
+        Self::write(req.bearer_auth(&self.token).json(body), "PUT", path).await
+    }
+
+    async fn write(req: reqwest::RequestBuilder, verb: &str, path: &str) -> Result<bool> {
+        let resp = req.send().await?;
+        match resp.status() {
+            reqwest::StatusCode::CONFLICT => Ok(false),
+            s if s.is_success() => Ok(true),
+            s => Err(anyhow!(
+                "{verb} {path}: {s} {}",
+                resp.text().await.unwrap_or_default()
+            )),
+        }
+    }
+
+    /// The namespace this pod runs in (from the ServiceAccount mount).
+    pub fn namespace() -> String {
+        std::fs::read_to_string(format!("{SA_DIR}/namespace"))
+            .map(|s| s.trim().to_string())
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "kube-system".into())
     }
 
     fn pv_url(&self, name: &str) -> String {

@@ -71,8 +71,8 @@ subjects:
   namespace: kube-system
 ---
 # csi-resizer (expansion, abe-csi >= 0.6.0): matches the upstream
-# external-resizer ClusterRole (no leader election, no
-# VolumeAttributesClass).
+# external-resizer ClusterRole (no VolumeAttributesClass; its leader
+# election uses the Lease Role below).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -98,6 +98,35 @@ metadata:
 roleRef:
   kind: ClusterRole
   name: abe-csi-resizer-role
+  apiGroup: rbac.authorization.k8s.io
+subjects:
+- kind: ServiceAccount
+  name: csi-controller-sa
+  namespace: kube-system
+---
+# Leader election for the controller's replicas: the provisioner and
+# resizer sidecars (--leader-election; Leases abe-csi and
+# external-resizer-abe-csi) and abe-csi's own drained-node cleanup (Lease
+# abe-csi-controller, src/lease.rs). Leases in the controller's namespace
+# only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: abe-csi-controller-leases
+  namespace: kube-system
+rules:
+- apiGroups: ["coordination.k8s.io"]
+  resources: ["leases"]
+  verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: abe-csi-controller-leases
+  namespace: kube-system
+roleRef:
+  kind: Role
+  name: abe-csi-controller-leases
   apiGroup: rbac.authorization.k8s.io
 subjects:
 - kind: ServiceAccount
